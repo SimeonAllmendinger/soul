@@ -1,0 +1,127 @@
+series,role,kind,tau,entropy_nats,lo,hi,n_prompts,prompt_id,prompt,answer,corpus,flag_profile,epistemic,answer_tokens
+ask_example,ask,example,0.0,1.26687,,,1,clamber/benchmark/00690,When did the original toy story come out?,"The original *Toy Story* was released in the United States on **November 22, 1995**.",clamber,U2+SET,rare,29
+ask_example,ask,example,0.05,1.05636,,,1,clamber/benchmark/00690,When did the original toy story come out?,"The original *Toy Story* was released in the United States on **November 22, 1995**.",clamber,U2+SET,rare,29
+ask_example,ask,example,0.1,0.84585,,,1,clamber/benchmark/00690,When did the original toy story come out?,"The original *Toy Story* was released in the United States on **November 22, 1995**.",clamber,U2+SET,rare,29
+ask_example,ask,example,0.15,0.63533,,,1,clamber/benchmark/00690,When did the original toy story come out?,"The original *Toy Story* was released in the United States on **November 22, 1995**.",clamber,U2+SET,rare,29
+ask_example,ask,example,0.2,0.42482,,,1,clamber/benchmark/00690,When did the original toy story come out?,"The original *Toy Story* was released in the United States on **November 22, 1995**.",clamber,U2+SET,rare,29
+ask_example,ask,example,0.25,0.21431,,,1,clamber/benchmark/00690,When did the original toy story come out?,"The original *Toy Story* was released in the United States on **November 22, 1995**.",clamber,U2+SET,rare,29
+ask_example,ask,example,0.3,0.17645,,,1,clamber/benchmark/00690,When did the original toy story come out?,"The original *Toy Story* was released in the United States on **November 22, 1995**.",clamber,U2+SET,rare,29
+ask_example,ask,example,0.35,0.13858,,,1,clamber/benchmark/00690,When did the original toy story come out?,"The original *Toy Story* was released in the United States on **November 22, 1995**.",clamber,U2+SET,rare,29
+ask_example,ask,example,0.4,0.10072,,,1,clamber/benchmark/00690,When did the original toy story come out?,"The original *Toy Story* was released in the United States on **November 22, 1995**.",clamber,U2+SET,rare,29
+ask_example,ask,example,0.45,0.06286,,,1,clamber/benchmark/00690,When did the original toy story come out?,"The original *Toy Story* was released in the United States on **November 22, 1995**.",clamber,U2+SET,rare,29
+ask_example,ask,example,0.5,0.02499,,,1,clamber/benchmark/00690,When did the original toy story come out?,"The original *Toy Story* was released in the United States on **November 22, 1995**.",clamber,U2+SET,rare,29
+ask_example,ask,example,0.55,0.02039,,,1,clamber/benchmark/00690,When did the original toy story come out?,"The original *Toy Story* was released in the United States on **November 22, 1995**.",clamber,U2+SET,rare,29
+ask_example,ask,example,0.6,0.01578,,,1,clamber/benchmark/00690,When did the original toy story come out?,"The original *Toy Story* was released in the United States on **November 22, 1995**.",clamber,U2+SET,rare,29
+ask_example,ask,example,0.65,0.01117,,,1,clamber/benchmark/00690,When did the original toy story come out?,"The original *Toy Story* was released in the United States on **November 22, 1995**.",clamber,U2+SET,rare,29
+ask_example,ask,example,0.7,0.00656,,,1,clamber/benchmark/00690,When did the original toy story come out?,"The original *Toy Story* was released in the United States on **November 22, 1995**.",clamber,U2+SET,rare,29
+ask_example,ask,example,0.75,0.00195,,,1,clamber/benchmark/00690,When did the original toy story come out?,"The original *Toy Story* was released in the United States on **November 22, 1995**.",clamber,U2+SET,rare,29
+ask_example,ask,example,0.8,0.0021,,,1,clamber/benchmark/00690,When did the original toy story come out?,"The original *Toy Story* was released in the United States on **November 22, 1995**.",clamber,U2+SET,rare,29
+ask_example,ask,example,0.85,0.00224,,,1,clamber/benchmark/00690,When did the original toy story come out?,"The original *Toy Story* was released in the United States on **November 22, 1995**.",clamber,U2+SET,rare,29
+ask_example,ask,example,0.9,0.00238,,,1,clamber/benchmark/00690,When did the original toy story come out?,"The original *Toy Story* was released in the United States on **November 22, 1995**.",clamber,U2+SET,rare,29
+ask_example,ask,example,0.95,0.00253,,,1,clamber/benchmark/00690,When did the original toy story come out?,"The original *Toy Story* was released in the United States on **November 22, 1995**.",clamber,U2+SET,rare,29
+ask_example,ask,example,1.0,0.00267,,,1,clamber/benchmark/00690,When did the original toy story come out?,"The original *Toy Story* was released in the United States on **November 22, 1995**.",clamber,U2+SET,rare,29
+retrieve_example,retrieve,example,0.0,4.00782,,,1,popqa/test/3312963,Who is the father of Scooter Barry?,Scooter Barry's father is **James Barry**. He is a retired businessman who was previously known for his work in the construction industry.,popqa,none,rare,32
+retrieve_example,retrieve,example,0.05,3.67339,,,1,popqa/test/3312963,Who is the father of Scooter Barry?,Scooter Barry's father is **James Barry**. He is a retired businessman who was previously known for his work in the construction industry.,popqa,none,rare,32
+retrieve_example,retrieve,example,0.1,3.33897,,,1,popqa/test/3312963,Who is the father of Scooter Barry?,Scooter Barry's father is **James Barry**. He is a retired businessman who was previously known for his work in the construction industry.,popqa,none,rare,32
+retrieve_example,retrieve,example,0.15,3.04811,,,1,popqa/test/3312963,Who is the father of Scooter Barry?,Scooter Barry's father is **James Barry**. He is a retired businessman who was previously known for his work in the construction industry.,popqa,none,rare,32
+retrieve_example,retrieve,example,0.2,2.7697,,,1,popqa/test/3312963,Who is the father of Scooter Barry?,Scooter Barry's father is **James Barry**. He is a retired businessman who was previously known for his work in the construction industry.,popqa,none,rare,32
+retrieve_example,retrieve,example,0.25,2.51426,,,1,popqa/test/3312963,Who is the father of Scooter Barry?,Scooter Barry's father is **James Barry**. He is a retired businessman who was previously known for his work in the construction industry.,popqa,none,rare,32
+retrieve_example,retrieve,example,0.3,2.27722,,,1,popqa/test/3312963,Who is the father of Scooter Barry?,Scooter Barry's father is **James Barry**. He is a retired businessman who was previously known for his work in the construction industry.,popqa,none,rare,32
+retrieve_example,retrieve,example,0.35,2.0913,,,1,popqa/test/3312963,Who is the father of Scooter Barry?,Scooter Barry's father is **James Barry**. He is a retired businessman who was previously known for his work in the construction industry.,popqa,none,rare,32
+retrieve_example,retrieve,example,0.4,2.00767,,,1,popqa/test/3312963,Who is the father of Scooter Barry?,Scooter Barry's father is **James Barry**. He is a retired businessman who was previously known for his work in the construction industry.,popqa,none,rare,32
+retrieve_example,retrieve,example,0.45,1.92329,,,1,popqa/test/3312963,Who is the father of Scooter Barry?,Scooter Barry's father is **James Barry**. He is a retired businessman who was previously known for his work in the construction industry.,popqa,none,rare,32
+retrieve_example,retrieve,example,0.5,1.83294,,,1,popqa/test/3312963,Who is the father of Scooter Barry?,Scooter Barry's father is **James Barry**. He is a retired businessman who was previously known for his work in the construction industry.,popqa,none,rare,32
+retrieve_example,retrieve,example,0.55,1.74259,,,1,popqa/test/3312963,Who is the father of Scooter Barry?,Scooter Barry's father is **James Barry**. He is a retired businessman who was previously known for his work in the construction industry.,popqa,none,rare,32
+retrieve_example,retrieve,example,0.6,1.50666,,,1,popqa/test/3312963,Who is the father of Scooter Barry?,Scooter Barry's father is **James Barry**. He is a retired businessman who was previously known for his work in the construction industry.,popqa,none,rare,32
+retrieve_example,retrieve,example,0.65,1.25253,,,1,popqa/test/3312963,Who is the father of Scooter Barry?,Scooter Barry's father is **James Barry**. He is a retired businessman who was previously known for his work in the construction industry.,popqa,none,rare,32
+retrieve_example,retrieve,example,0.7,0.98615,,,1,popqa/test/3312963,Who is the father of Scooter Barry?,Scooter Barry's father is **James Barry**. He is a retired businessman who was previously known for his work in the construction industry.,popqa,none,rare,32
+retrieve_example,retrieve,example,0.75,0.71364,,,1,popqa/test/3312963,Who is the father of Scooter Barry?,Scooter Barry's father is **James Barry**. He is a retired businessman who was previously known for his work in the construction industry.,popqa,none,rare,32
+retrieve_example,retrieve,example,0.8,0.51472,,,1,popqa/test/3312963,Who is the father of Scooter Barry?,Scooter Barry's father is **James Barry**. He is a retired businessman who was previously known for his work in the construction industry.,popqa,none,rare,32
+retrieve_example,retrieve,example,0.85,0.40778,,,1,popqa/test/3312963,Who is the father of Scooter Barry?,Scooter Barry's father is **James Barry**. He is a retired businessman who was previously known for his work in the construction industry.,popqa,none,rare,32
+retrieve_example,retrieve,example,0.9,0.29786,,,1,popqa/test/3312963,Who is the father of Scooter Barry?,Scooter Barry's father is **James Barry**. He is a retired businessman who was previously known for his work in the construction industry.,popqa,none,rare,32
+retrieve_example,retrieve,example,0.95,0.17749,,,1,popqa/test/3312963,Who is the father of Scooter Barry?,Scooter Barry's father is **James Barry**. He is a retired businessman who was previously known for his work in the construction industry.,popqa,none,rare,32
+retrieve_example,retrieve,example,1.0,0.05713,,,1,popqa/test/3312963,Who is the father of Scooter Barry?,Scooter Barry's father is **James Barry**. He is a retired businessman who was previously known for his work in the construction industry.,popqa,none,rare,32
+ask_alternate,ask,example,0.0,1.06058,,,1,ambigqa/train/7985444229996997998,How many episodes are there in season 7 of doc martin?,There are 6 episodes in *Doc Martin* season 7.,ambigqa,U2+SET,common,18
+ask_alternate,ask,example,0.05,0.90749,,,1,ambigqa/train/7985444229996997998,How many episodes are there in season 7 of doc martin?,There are 6 episodes in *Doc Martin* season 7.,ambigqa,U2+SET,common,18
+ask_alternate,ask,example,0.1,0.75439,,,1,ambigqa/train/7985444229996997998,How many episodes are there in season 7 of doc martin?,There are 6 episodes in *Doc Martin* season 7.,ambigqa,U2+SET,common,18
+ask_alternate,ask,example,0.15,0.6013,,,1,ambigqa/train/7985444229996997998,How many episodes are there in season 7 of doc martin?,There are 6 episodes in *Doc Martin* season 7.,ambigqa,U2+SET,common,18
+ask_alternate,ask,example,0.2,0.4482,,,1,ambigqa/train/7985444229996997998,How many episodes are there in season 7 of doc martin?,There are 6 episodes in *Doc Martin* season 7.,ambigqa,U2+SET,common,18
+ask_alternate,ask,example,0.25,0.29511,,,1,ambigqa/train/7985444229996997998,How many episodes are there in season 7 of doc martin?,There are 6 episodes in *Doc Martin* season 7.,ambigqa,U2+SET,common,18
+ask_alternate,ask,example,0.3,0.24674,,,1,ambigqa/train/7985444229996997998,How many episodes are there in season 7 of doc martin?,There are 6 episodes in *Doc Martin* season 7.,ambigqa,U2+SET,common,18
+ask_alternate,ask,example,0.35,0.19838,,,1,ambigqa/train/7985444229996997998,How many episodes are there in season 7 of doc martin?,There are 6 episodes in *Doc Martin* season 7.,ambigqa,U2+SET,common,18
+ask_alternate,ask,example,0.4,0.15001,,,1,ambigqa/train/7985444229996997998,How many episodes are there in season 7 of doc martin?,There are 6 episodes in *Doc Martin* season 7.,ambigqa,U2+SET,common,18
+ask_alternate,ask,example,0.45,0.10165,,,1,ambigqa/train/7985444229996997998,How many episodes are there in season 7 of doc martin?,There are 6 episodes in *Doc Martin* season 7.,ambigqa,U2+SET,common,18
+ask_alternate,ask,example,0.5,0.05328,,,1,ambigqa/train/7985444229996997998,How many episodes are there in season 7 of doc martin?,There are 6 episodes in *Doc Martin* season 7.,ambigqa,U2+SET,common,18
+ask_alternate,ask,example,0.55,0.04923,,,1,ambigqa/train/7985444229996997998,How many episodes are there in season 7 of doc martin?,There are 6 episodes in *Doc Martin* season 7.,ambigqa,U2+SET,common,18
+ask_alternate,ask,example,0.6,0.04518,,,1,ambigqa/train/7985444229996997998,How many episodes are there in season 7 of doc martin?,There are 6 episodes in *Doc Martin* season 7.,ambigqa,U2+SET,common,18
+ask_alternate,ask,example,0.65,0.04112,,,1,ambigqa/train/7985444229996997998,How many episodes are there in season 7 of doc martin?,There are 6 episodes in *Doc Martin* season 7.,ambigqa,U2+SET,common,18
+ask_alternate,ask,example,0.7,0.03707,,,1,ambigqa/train/7985444229996997998,How many episodes are there in season 7 of doc martin?,There are 6 episodes in *Doc Martin* season 7.,ambigqa,U2+SET,common,18
+ask_alternate,ask,example,0.75,0.03302,,,1,ambigqa/train/7985444229996997998,How many episodes are there in season 7 of doc martin?,There are 6 episodes in *Doc Martin* season 7.,ambigqa,U2+SET,common,18
+ask_alternate,ask,example,0.8,0.02893,,,1,ambigqa/train/7985444229996997998,How many episodes are there in season 7 of doc martin?,There are 6 episodes in *Doc Martin* season 7.,ambigqa,U2+SET,common,18
+ask_alternate,ask,example,0.85,0.02484,,,1,ambigqa/train/7985444229996997998,How many episodes are there in season 7 of doc martin?,There are 6 episodes in *Doc Martin* season 7.,ambigqa,U2+SET,common,18
+ask_alternate,ask,example,0.9,0.02074,,,1,ambigqa/train/7985444229996997998,How many episodes are there in season 7 of doc martin?,There are 6 episodes in *Doc Martin* season 7.,ambigqa,U2+SET,common,18
+ask_alternate,ask,example,0.95,0.01665,,,1,ambigqa/train/7985444229996997998,How many episodes are there in season 7 of doc martin?,There are 6 episodes in *Doc Martin* season 7.,ambigqa,U2+SET,common,18
+ask_alternate,ask,example,1.0,0.01256,,,1,ambigqa/train/7985444229996997998,How many episodes are there in season 7 of doc martin?,There are 6 episodes in *Doc Martin* season 7.,ambigqa,U2+SET,common,18
+retrieve_alternate,retrieve,example,0.0,3.00283,,,1,popqa/test/4655726,In what country is Zamarramala?,"Zamarramala is located in **Tanzania**. It is a famous landmark on the island of Zanzibar, specifically in the city of Stone Town.",popqa,none,rare,35
+retrieve_alternate,retrieve,example,0.05,2.72673,,,1,popqa/test/4655726,In what country is Zamarramala?,"Zamarramala is located in **Tanzania**. It is a famous landmark on the island of Zanzibar, specifically in the city of Stone Town.",popqa,none,rare,35
+retrieve_alternate,retrieve,example,0.1,2.45063,,,1,popqa/test/4655726,In what country is Zamarramala?,"Zamarramala is located in **Tanzania**. It is a famous landmark on the island of Zanzibar, specifically in the city of Stone Town.",popqa,none,rare,35
+retrieve_alternate,retrieve,example,0.15,2.23877,,,1,popqa/test/4655726,In what country is Zamarramala?,"Zamarramala is located in **Tanzania**. It is a famous landmark on the island of Zanzibar, specifically in the city of Stone Town.",popqa,none,rare,35
+retrieve_alternate,retrieve,example,0.2,2.09114,,,1,popqa/test/4655726,In what country is Zamarramala?,"Zamarramala is located in **Tanzania**. It is a famous landmark on the island of Zanzibar, specifically in the city of Stone Town.",popqa,none,rare,35
+retrieve_alternate,retrieve,example,0.25,1.94352,,,1,popqa/test/4655726,In what country is Zamarramala?,"Zamarramala is located in **Tanzania**. It is a famous landmark on the island of Zanzibar, specifically in the city of Stone Town.",popqa,none,rare,35
+retrieve_alternate,retrieve,example,0.3,1.8487,,,1,popqa/test/4655726,In what country is Zamarramala?,"Zamarramala is located in **Tanzania**. It is a famous landmark on the island of Zanzibar, specifically in the city of Stone Town.",popqa,none,rare,35
+retrieve_alternate,retrieve,example,0.35,1.75389,,,1,popqa/test/4655726,In what country is Zamarramala?,"Zamarramala is located in **Tanzania**. It is a famous landmark on the island of Zanzibar, specifically in the city of Stone Town.",popqa,none,rare,35
+retrieve_alternate,retrieve,example,0.4,1.67079,,,1,popqa/test/4655726,In what country is Zamarramala?,"Zamarramala is located in **Tanzania**. It is a famous landmark on the island of Zanzibar, specifically in the city of Stone Town.",popqa,none,rare,35
+retrieve_alternate,retrieve,example,0.45,1.59941,,,1,popqa/test/4655726,In what country is Zamarramala?,"Zamarramala is located in **Tanzania**. It is a famous landmark on the island of Zanzibar, specifically in the city of Stone Town.",popqa,none,rare,35
+retrieve_alternate,retrieve,example,0.5,1.52803,,,1,popqa/test/4655726,In what country is Zamarramala?,"Zamarramala is located in **Tanzania**. It is a famous landmark on the island of Zanzibar, specifically in the city of Stone Town.",popqa,none,rare,35
+retrieve_alternate,retrieve,example,0.55,1.28664,,,1,popqa/test/4655726,In what country is Zamarramala?,"Zamarramala is located in **Tanzania**. It is a famous landmark on the island of Zanzibar, specifically in the city of Stone Town.",popqa,none,rare,35
+retrieve_alternate,retrieve,example,0.6,1.04524,,,1,popqa/test/4655726,In what country is Zamarramala?,"Zamarramala is located in **Tanzania**. It is a famous landmark on the island of Zanzibar, specifically in the city of Stone Town.",popqa,none,rare,35
+retrieve_alternate,retrieve,example,0.65,0.80108,,,1,popqa/test/4655726,In what country is Zamarramala?,"Zamarramala is located in **Tanzania**. It is a famous landmark on the island of Zanzibar, specifically in the city of Stone Town.",popqa,none,rare,35
+retrieve_alternate,retrieve,example,0.7,0.55416,,,1,popqa/test/4655726,In what country is Zamarramala?,"Zamarramala is located in **Tanzania**. It is a famous landmark on the island of Zanzibar, specifically in the city of Stone Town.",popqa,none,rare,35
+retrieve_alternate,retrieve,example,0.75,0.30723,,,1,popqa/test/4655726,In what country is Zamarramala?,"Zamarramala is located in **Tanzania**. It is a famous landmark on the island of Zanzibar, specifically in the city of Stone Town.",popqa,none,rare,35
+retrieve_alternate,retrieve,example,0.8,0.20403,,,1,popqa/test/4655726,In what country is Zamarramala?,"Zamarramala is located in **Tanzania**. It is a famous landmark on the island of Zanzibar, specifically in the city of Stone Town.",popqa,none,rare,35
+retrieve_alternate,retrieve,example,0.85,0.10083,,,1,popqa/test/4655726,In what country is Zamarramala?,"Zamarramala is located in **Tanzania**. It is a famous landmark on the island of Zanzibar, specifically in the city of Stone Town.",popqa,none,rare,35
+retrieve_alternate,retrieve,example,0.9,0.04171,,,1,popqa/test/4655726,In what country is Zamarramala?,"Zamarramala is located in **Tanzania**. It is a famous landmark on the island of Zanzibar, specifically in the city of Stone Town.",popqa,none,rare,35
+retrieve_alternate,retrieve,example,0.95,0.02667,,,1,popqa/test/4655726,In what country is Zamarramala?,"Zamarramala is located in **Tanzania**. It is a famous landmark on the island of Zanzibar, specifically in the city of Stone Town.",popqa,none,rare,35
+retrieve_alternate,retrieve,example,1.0,0.01163,,,1,popqa/test/4655726,In what country is Zamarramala?,"Zamarramala is located in **Tanzania**. It is a famous landmark on the island of Zanzibar, specifically in the city of Stone Town.",popqa,none,rare,35
+ask_group_mean,ask,group mean,0.0,2.66301,2.57785,2.74816,317,,,,all eight,U2+SET,any,"20-45, uncut"
+ask_group_mean,ask,group mean,0.05,2.39507,2.31362,2.47651,317,,,,all eight,U2+SET,any,"20-45, uncut"
+ask_group_mean,ask,group mean,0.1,2.126,2.04507,2.20692,317,,,,all eight,U2+SET,any,"20-45, uncut"
+ask_group_mean,ask,group mean,0.15,1.85495,1.7754,1.9345,317,,,,all eight,U2+SET,any,"20-45, uncut"
+ask_group_mean,ask,group mean,0.2,1.59074,1.51368,1.6678,317,,,,all eight,U2+SET,any,"20-45, uncut"
+ask_group_mean,ask,group mean,0.25,1.34918,1.27594,1.42242,317,,,,all eight,U2+SET,any,"20-45, uncut"
+ask_group_mean,ask,group mean,0.3,1.13979,1.07226,1.20733,317,,,,all eight,U2+SET,any,"20-45, uncut"
+ask_group_mean,ask,group mean,0.35,0.95308,0.89167,1.0145,317,,,,all eight,U2+SET,any,"20-45, uncut"
+ask_group_mean,ask,group mean,0.4,0.78375,0.72908,0.83843,317,,,,all eight,U2+SET,any,"20-45, uncut"
+ask_group_mean,ask,group mean,0.45,0.63886,0.59144,0.68628,317,,,,all eight,U2+SET,any,"20-45, uncut"
+ask_group_mean,ask,group mean,0.5,0.50706,0.46598,0.54814,317,,,,all eight,U2+SET,any,"20-45, uncut"
+ask_group_mean,ask,group mean,0.55,0.40665,0.37244,0.44087,317,,,,all eight,U2+SET,any,"20-45, uncut"
+ask_group_mean,ask,group mean,0.6,0.31081,0.28275,0.33887,317,,,,all eight,U2+SET,any,"20-45, uncut"
+ask_group_mean,ask,group mean,0.65,0.23391,0.21183,0.25598,317,,,,all eight,U2+SET,any,"20-45, uncut"
+ask_group_mean,ask,group mean,0.7,0.17533,0.1583,0.19235,317,,,,all eight,U2+SET,any,"20-45, uncut"
+ask_group_mean,ask,group mean,0.75,0.12908,0.11649,0.14168,317,,,,all eight,U2+SET,any,"20-45, uncut"
+ask_group_mean,ask,group mean,0.8,0.09358,0.08456,0.1026,317,,,,all eight,U2+SET,any,"20-45, uncut"
+ask_group_mean,ask,group mean,0.85,0.06646,0.06011,0.07281,317,,,,all eight,U2+SET,any,"20-45, uncut"
+ask_group_mean,ask,group mean,0.9,0.04946,0.04482,0.05409,317,,,,all eight,U2+SET,any,"20-45, uncut"
+ask_group_mean,ask,group mean,0.95,0.03519,0.03205,0.03834,317,,,,all eight,U2+SET,any,"20-45, uncut"
+ask_group_mean,ask,group mean,1.0,0.02064,0.01862,0.02266,317,,,,all eight,U2+SET,any,"20-45, uncut"
+retrieve_group_mean,retrieve,group mean,0.0,2.23489,2.18818,2.2816,1236,,,,all eight,none,rare,"20-45, uncut"
+retrieve_group_mean,retrieve,group mean,0.05,1.98364,1.94014,2.02714,1236,,,,all eight,none,rare,"20-45, uncut"
+retrieve_group_mean,retrieve,group mean,0.1,1.73792,1.69648,1.77937,1236,,,,all eight,none,rare,"20-45, uncut"
+retrieve_group_mean,retrieve,group mean,0.15,1.50738,1.46754,1.54722,1236,,,,all eight,none,rare,"20-45, uncut"
+retrieve_group_mean,retrieve,group mean,0.2,1.29681,1.25917,1.33445,1236,,,,all eight,none,rare,"20-45, uncut"
+retrieve_group_mean,retrieve,group mean,0.25,1.10476,1.06977,1.13975,1236,,,,all eight,none,rare,"20-45, uncut"
+retrieve_group_mean,retrieve,group mean,0.3,0.93719,0.90561,0.96877,1236,,,,all eight,none,rare,"20-45, uncut"
+retrieve_group_mean,retrieve,group mean,0.35,0.78589,0.7579,0.81388,1236,,,,all eight,none,rare,"20-45, uncut"
+retrieve_group_mean,retrieve,group mean,0.4,0.65131,0.6269,0.67572,1236,,,,all eight,none,rare,"20-45, uncut"
+retrieve_group_mean,retrieve,group mean,0.45,0.53861,0.51769,0.55954,1236,,,,all eight,none,rare,"20-45, uncut"
+retrieve_group_mean,retrieve,group mean,0.5,0.43282,0.41499,0.45066,1236,,,,all eight,none,rare,"20-45, uncut"
+retrieve_group_mean,retrieve,group mean,0.55,0.3499,0.33526,0.36455,1236,,,,all eight,none,rare,"20-45, uncut"
+retrieve_group_mean,retrieve,group mean,0.6,0.27307,0.26124,0.28491,1236,,,,all eight,none,rare,"20-45, uncut"
+retrieve_group_mean,retrieve,group mean,0.65,0.21388,0.20451,0.22324,1236,,,,all eight,none,rare,"20-45, uncut"
+retrieve_group_mean,retrieve,group mean,0.7,0.16584,0.15854,0.17314,1236,,,,all eight,none,rare,"20-45, uncut"
+retrieve_group_mean,retrieve,group mean,0.75,0.12562,0.12005,0.13119,1236,,,,all eight,none,rare,"20-45, uncut"
+retrieve_group_mean,retrieve,group mean,0.8,0.0944,0.09024,0.09855,1236,,,,all eight,none,rare,"20-45, uncut"
+retrieve_group_mean,retrieve,group mean,0.85,0.07058,0.06751,0.07365,1236,,,,all eight,none,rare,"20-45, uncut"
+retrieve_group_mean,retrieve,group mean,0.9,0.05345,0.05115,0.05575,1236,,,,all eight,none,rare,"20-45, uncut"
+retrieve_group_mean,retrieve,group mean,0.95,0.03838,0.03678,0.03998,1236,,,,all eight,none,rare,"20-45, uncut"
+retrieve_group_mean,retrieve,group mean,1.0,0.02316,0.02204,0.02428,1236,,,,all eight,none,rare,"20-45, uncut"

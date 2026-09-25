@@ -1,0 +1,11 @@
+# Interpreter and uv only; the Python packages live in requirements.txt.
+#
+#   conda env create -f environment.yml
+#   conda activate soul
+#   uv pip install -r requirements.txt
+name: soul
+channels:
+  - conda-forge
+dependencies:
+  - python=3.11
+  - uv

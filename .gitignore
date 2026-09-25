@@ -1,0 +1,14 @@
+# secrets
+.env
+
+# os
+.DS_Store
+
+# python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# recorded trajectories and everything derived from them: gigabytes per model
+results/
