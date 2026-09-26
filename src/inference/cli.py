@@ -133,15 +133,12 @@ def _sampling(args):
     have = {
         "gen_length": args.gen_length,
         "steps": args.steps,
-        "steps_per_block": args.steps_per_block,
         "block_length": args.block_length,
-        "sub_block_length": args.sub_block_length,
         "threshold": args.threshold,
         "editing_threshold": args.editing_threshold,
         "max_post_steps": args.max_post_steps,
         "top_p": args.top_p,
         "temperature": args.temperature,
-        "remasking": args.remasking,
         "entropy_bound": args.entropy_bound,
         "alg": args.alg,
         "alg_temp": args.alg_temp,
@@ -219,7 +216,6 @@ def main(argv=None) -> int:
             print(exc, file=sys.stderr)
             return 2
         return 0
-
 
     try:
         features.run(_run_dir(args), args.prompts)

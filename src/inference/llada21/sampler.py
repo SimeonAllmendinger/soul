@@ -3,11 +3,12 @@
 `inclusionAI/LLaDA2.1-mini`, 16B MoE (~1.4B active), vocab 157,184, mask id 156895, torch,
 bf16. The algorithm is `modeling_llada2_moe.LLaDA2MoeModelLM.generate`, transcribed here
 over a batch dimension -- upstream indexes row 0 throughout (`x0[0]`, `mask_confidence[0]`,
-`editing_transfer_index[0]`) and so runs one prompt per forward pass. Transcribing rather
-than wrapping is what `illada` already does to LLaDA's loop, for the same reason.
+`editing_transfer_index[0]`) and so runs one prompt per forward pass. It is transcribed
+rather than wrapped because the recorder needs the per-step logits, which upstream's
+`generate` does not hand back.
 
 The loop is written over [B, L] but the adapter does **not** declare BATCHED, and the
-reason is `fastdllm`'s: this checkpoint aligns blocks to absolute positions, so
+reason is the block alignment: this checkpoint aligns blocks to absolute positions, so
 `prompt_length // block_length` reads the exact prompt length and decides how much of the
 first block is prompt and how much is answer. Left-padding a batch to a common width moves
 that split, and the row decodes differently from the way it would alone -- a different
@@ -27,8 +28,7 @@ Two departures from upstream's `generate`, both deliberate:
   * `output_attentions=True` is dropped. Upstream asks for the attention weights on every
     forward and never looks at them.
   * `eos_early_stop` is not implemented (upstream defaults it off). A row that finishes
-    early keeps being denoised in later blocks, and `record` trims those steps off the row
-    -- which is the same arrangement `illada` runs under.
+    early keeps being denoised in later blocks, and `record` trims those steps off the row.
 
 Probabilities follow upstream exactly, softmaxed in the logits' own dtype rather than
 through `backends.torch.gather_prob`. float64 would be the better number, but the threshold
@@ -85,8 +85,7 @@ class SamplingParams:
 def load(model_id: str = DEFAULT_MODEL_ID, device=None):
     """No shims. The checkpoint's remote code targets transformers 4.57.1 but builds on 5.x
     as shipped -- it takes its masks through `transformers.masking_utils` and its rotary
-    through `rope_init_fn`, which are the two things that needed patching for iLLaDA and
-    Fast-dLLM.
+    through `rope_init_fn`, which are the two places a version skew would otherwise show.
     """
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
@@ -166,8 +165,8 @@ def diffusion_steps(model, prompt_ids, meta: Meta, params: SamplingParams, attn=
     Blocks are aligned to absolute positions and the first generated one is the block the
     prompt's tail sits in, so the answer does not start on a block boundary. Coverage grows
     as blocks open -- a pass over block `n` scores everything up to the end of that block
-    and nothing beyond -- which is why this yields `cols` like `illada_var` rather than the
-    whole canvas like `illada`.
+    and nothing beyond -- which is why this yields the scored `cols` of the step rather than
+    the whole canvas.
 
     `x` is yielded trimmed to the answer canvas the recorder expects, `[B, P + gen_length]`,
     and after the transfer: `record.held_plane` reads the canvas as it stands at the end of
@@ -227,7 +226,7 @@ def diffusion_steps(model, prompt_ids, meta: Meta, params: SamplingParams, attn=
         # unless the model chooses the mask token itself, which writes the block back
         # exactly as it was. The loop is deterministic, so that is a hang and not a slow
         # run. A trained model never does it; an untrained or broken one does it every
-        # pass. Bounded so it is a diagnosable error instead, as `fastdllm` bounds its own.
+        # pass. Bounded so it is a diagnosable error instead of an unbounded loop.
         budget = 2 * width + params.max_post_steps + 2
         spins = 0
 

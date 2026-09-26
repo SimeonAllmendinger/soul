@@ -23,8 +23,8 @@ Three properties of the model decide how this lands in the tensor.
                       over them, and the blocks ahead do not exist yet. So `cols` is the
                       block in flight and everything else is NaN -- by necessity, exactly
                       as for DiffusionGemma, not by any policy of ours.
-    keep the cache    Fast-dLLM's adapter switches its cache off to widen the plane and
-                      argues it changes nothing. That argument does not transfer. Here the
+    keep the cache    A wider plane could be had by switching the cache off, and for a
+                      fully bidirectional sampler that would change nothing. Here it does: the
                       cached prefix was written by a *causal* forward with `diffusion_lm`
                       off (line 504-509); recomputing it bidirectionally would give
                       different keys, different values and a different answer. Widening
@@ -120,7 +120,7 @@ def _seed(logit, temperature):
 
 def load(model_id: str = DEFAULT_MODEL_ID, device=None):
     """No shims. The checkpoint declares transformers 5.0 and ships its own cross-version
-    compatibility handling, which is the whole difference from Fast-dLLM and iLLaDA."""
+    compatibility handling, so nothing here has to be patched around it."""
     from transformers import AutoTokenizer
     from transformers.dynamic_module_utils import get_class_from_dynamic_module
 
@@ -155,7 +155,7 @@ def diffusion_steps(model, prompt_ids, meta: Meta, params: SamplingParams):
 
     The canvas the *model* sees is only ever `x[:, :P + (block + 1) * block_length]` --
     the ceiling exists solely in what this yields, because `record.record` fixes the
-    canvas width `G` from the first step. That split is `illada_var`'s.
+    canvas width `G` from the first step.
     """
     up = _upstream(model)
     B, P = prompt_ids.shape

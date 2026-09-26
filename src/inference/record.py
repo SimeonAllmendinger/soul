@@ -163,10 +163,10 @@ def stop_ids(mod, tokenizer, model=None):
     Three sources, most specific first:
 
       * `STOP_TOKEN` on the adapter, for a sampler whose own loop stops on a token it
-        names -- fastdllm's `<|im_end|>`. Declared as a name, so it is resolved here.
+        names, such as `<|im_end|>`. Declared as a name, so it is resolved here.
       * the model's `generation_config.eos_token_id`, which is what upstream `generate()`
         itself stops on. DiffusionGemma names three.
-      * the tokenizer's eos, for an adapter carrying neither (llada, illada).
+      * the tokenizer's eos, for an adapter carrying neither.
 
     Guessing wrong is not harmless: `content_len` then runs past the answer and the
     "mask token inside the answer" assertion in `run` fires for what is really a
@@ -717,7 +717,7 @@ def run(prompts_path, out_dir, *, model_id, sampler="diffusiongemma", sampling=N
     print(f"{where}{queued} prompts in {len(grid)} batches", flush=True)
 
     # Padding must not be spelled with the mask token. `held_plane` reads a mask as "still
-    # being decided", and `illada`'s eligibility test spans the whole sequence, so a
+    # being decided", and a masked sampler's eligibility test can span the whole sequence, so a
     # mask-id pad would be a live candidate for revealing. Nothing pads any more -- the
     # grid sees to that -- but the pad id still reaches `prompt_array`, and a batch that
     # somehow arrived ragged must not fail quietly.

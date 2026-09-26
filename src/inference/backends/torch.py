@@ -41,9 +41,9 @@ def prompt_array(chats, device=None, pad_id=0):
     this stage into per-row index arithmetic.
 
     The mask is `None` exactly when no row was padded -- which is always the case at batch
-    one. That is deliberate and not an optimisation: iLLaDA's attention takes a different
-    SDPA path once a mask is passed, so handing it an all-ones mask would re-tile the
-    matmuls and move the last bits of every logit for no reason at all.
+    one. That is deliberate and not an optimisation: attention takes a different SDPA path
+    once a mask is passed, so handing it an all-ones mask would re-tile the matmuls and move
+    the last bits of every logit for no reason at all.
     """
     dev = resolve_device(device)
     width = max(len(c) for c in chats)
@@ -163,3 +163,37 @@ def gen_state(x, P):
     Every recorded step would end up holding the final canvas, silently.
     """
     return x[:, P:].to(torch.int32).clone()
+
+
+def register_default_rope():
+    """Re-add the "default" rope entry the checkpoint's remote code expects.
+
+    transformers 4.53 carried a "default" key in ROPE_INIT_FUNCTIONS. 5.x dropped it and
+    computes the unscaled case inline, so the model raises KeyError('default') on
+    construction. This restores the same formula transformers still uses for that path
+    (modeling_rope_utils.py:183).
+
+    The registry is process-global, and `PreTrainedModel._init_weights` prefers it over a
+    rotary's own `compute_default_rope_parameters`, so this entry recomputes `inv_freq` for
+    every "default" model loaded afterwards, not just this one. It therefore has to be the
+    general formula, `partial_rotary_factor` included: LLaDA2.1 rotates half its head, and
+    a full-width entry fails its build on a shape mismatch once Dream has loaded in the
+    same process.
+    """
+    from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS
+
+    if "default" in ROPE_INIT_FUNCTIONS:
+        return
+
+    def default(config, device=None, seq_len=None, **kwargs):
+        params = getattr(config, "rope_parameters", None) or {}
+        base = getattr(config, "rope_theta", None) or params.get("rope_theta", 10000.0)
+        factor = (getattr(config, "partial_rotary_factor", None)
+                  or params.get("partial_rotary_factor", 1.0))
+        head_dim = (getattr(config, "head_dim", None)
+                    or config.hidden_size // config.num_attention_heads)
+        dim = int(head_dim * factor)
+        idx = torch.arange(0, dim, 2, dtype=torch.int64).to(device=device, dtype=torch.float)
+        return 1.0 / (base ** (idx / dim)), 1.0
+
+    ROPE_INIT_FUNCTIONS["default"] = default

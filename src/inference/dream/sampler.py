@@ -22,7 +22,7 @@ Three things about it are worth naming.
                      comes out of index p-1, and upstream rolls the logits before anything
                      reads them. The hook fires after the roll, so what is stored is
                      already position-aligned. `test_logits_are_position_aligned` pins it.
-    top_p            not inert at temperature zero, unlike fastdllm's. `sample_tokens`
+    top_p            not inert at temperature zero. `sample_tokens`
                      truncates *before* the temperature branch, and under `alg='entropy'`
                      the confidence that ranks positions is the entropy of the truncated
                      distribution -- so top_p moves which position unmasks, not which
@@ -54,10 +54,10 @@ from dataclasses import dataclass
 import torch
 
 from src.inference.backends.torch import resolve_device
-# The same KeyError('default') Fast-dLLM hits, from the same registry, fixed by the same
-# formula. Imported rather than copied; `illada_var` already reaches across adapter
-# packages for a helper it shares.
-from src.inference.fastdllm.sampler import _register_default_rope
+# This checkpoint's remote code asks the rope registry for 'default', which the installed
+# transformers does not carry, so the entry is registered before the model is built. Shared
+# with the other torch adapters rather than copied, so there is one formula.
+from src.inference.backends.torch import register_default_rope
 
 DEFAULT_MODEL_ID = "Dream-org/Dream-v0-Instruct-7B"
 
@@ -80,8 +80,8 @@ class Meta:
 @dataclass
 class SamplingParams:
     """`steps` is `T` exactly. Dream runs its whole budget whatever the answer does --
-    `_sample` has no early exit -- so `T` is the same integer for every prompt, as it is
-    for `llada` and `illada`."""
+    `_sample` has no early exit -- so `T` is the same integer for every prompt, unlike the
+    block-scheduled samplers, where the step count comes out of the run."""
 
     gen_length: int = 256        # -> max_new_tokens; every slot gets filled
     steps: int = 256             # -> T, one whole-sequence forward each
@@ -117,7 +117,7 @@ def _classes(model_id):
     """
     from transformers.dynamic_module_utils import get_class_from_dynamic_module
 
-    _register_default_rope()
+    register_default_rope()
     cfg_cls = get_class_from_dynamic_module("generation_utils.DreamGenerationConfig", model_id)
     _patch_validate(cfg_cls)
     return get_class_from_dynamic_module("modeling_dream.DreamModel", model_id), cfg_cls
@@ -126,7 +126,7 @@ def _classes(model_id):
 def _restore_rope(model):
     """Recompute `inv_freq`, which `from_pretrained` leaves as zeros.
 
-    Same failure as iLLaDA's and Fast-dLLM's: the rotary registers `inv_freq`
+    A failure these remote-code checkpoints share: the rotary registers `inv_freq`
     non-persistently, so it is absent from the checkpoint and transformers 5
     zero-initialises it. Every position then embeds identically and the model emits
     fluent-looking noise.
@@ -161,11 +161,11 @@ def load(model_id: str = DEFAULT_MODEL_ID, device=None):
     model.generation_config.eos_token_id = list(STOP_IDS)
 
     # `tie_word_embeddings` is false for this checkpoint, so the list-vs-mapping
-    # `_tied_weights_keys` rename that bites iLLaDA and Fast-dLLM never gets read here.
+    # `_tied_weights_keys` rename that bites other remote-code checkpoints never gets read here.
     # Asserted rather than assumed: a retied checkpoint would need that shim too.
     assert not model.config.tie_word_embeddings, (
         "this checkpoint ties its embeddings, so _tied_weights_keys needs the "
-        "list -> mapping shim illada and fastdllm carry"
+        "list -> mapping shim the upstream checkpoints carry"
     )
     return model, tokenizer, Meta(mask_id=int(model.config.mask_token_id),
                                   vocab_size=int(model.config.vocab_size),
@@ -213,7 +213,7 @@ def diffusion_steps(model, prompt_ids, meta: Meta, params: SamplingParams, attn=
 
     `attn` goes through untouched. `_sample` extends it over the generation region itself
     (`F.pad(..., value=1.0)`), builds the `[B, 1, N, N]` mask and derives `tok_idx` from
-    the cumsum, so left padding is upstream's business and `illada._padding` is not needed.
+    the cumsum, so left padding is upstream's business and no padding helper is needed here.
     `None` stays `None`: that is the path where `_sample` sets `attention_mask = "full"`
     and SDPA is handed no mask at all, which is the same reason `be.prompt_array` returns
     `None` for an unpadded batch.

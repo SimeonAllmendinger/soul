@@ -105,7 +105,7 @@ def reduce(tensor, plane, ops, level="sequence"):
     sums over steps and means over positions; Remask does the opposite. Collapsing both
     axes with one mean would quietly turn FlipCount into flips-*per step*, a different
     quantity that ranks differently as soon as T varies between prompts -- which it does,
-    for fastdllm and diffusiongemma, where T comes out of the run rather than a flag.
+    for diffusiongemma, where T comes out of the run rather than a flag.
 
     The level is not a decision this module makes. Sequence is what `compute` writes,
     because signals.jsonl is one row per prompt. The other two exist so that choosing

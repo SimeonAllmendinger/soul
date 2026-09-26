@@ -27,11 +27,11 @@ scored set says nothing about where the block was.
 Only what is read on tau is windowed. `paper`, `level`, `position`, `flip_rate` and
 `ent_rise_frac` average over `features.valid`, the scored cells: the window's own cells on
 DiffusionGemma and Nemotron, everything the forward passes covered on the rest -- the whole
-canvas, or every appended block for iLLaDA-var.
+canvas for Dream, every block scored so far for LLaDA2.1.
 
 `final` reads `commit_step`, which splits on `mask_id` exactly as `PosteriorTensor` does: the first
 held step for a masked model, the last scored step (the frozen canvas) for DiffusionGemma.
-So `final_entropy` is CommitEntropy on LLaDA and FinalEntropy on DiffusionGemma -- the
+So `final_entropy` is CommitEntropy on LLaDA2.1 and FinalEntropy on DiffusionGemma -- the
 same operator chain, a different event, documented rather than renamed per model.
 
 Undefined is `None`, never NaN and never 0: a trajectory whose argmax never flipped has
@@ -145,28 +145,22 @@ COVARIATES = ("T", "P", "content_len", "cut", "n_canvases", "n_shape_positions")
 def block_schedule(tensor: PosteriorTensor, run: dict | None):
     """([P] the block each column belongs to, [T] the block each step was denoising).
 
-    Decoding policy, so it comes from `run`, the run's manifest.json: LLaDA and iLLaDA split
-    the answer into `gen_length // block_length` blocks of `steps / blocks` passes each,
-    iLLaDA-var appends blocks of `steps_per_block` passes until the answer ends, and Dream
-    has no blocks at all -- one window, the whole run.
+    Decoding policy, so it comes from `run`, the run's manifest.json, and each sampler needs
+    a different reading of it.
 
-    fast-dLLM differs on both axes. Its blocks are aligned to the whole sequence, so the
-    first is whatever part of a block the prompt leaves over. And its sub-blocks spin until
-    a confidence threshold clears, so the step a block closes on is data, not policy. That
-    half is read off the commit record instead: every pass commits at least one blank of the
-    block in flight, so a block closes on the step its last column committed -- except the
-    block the answer ends in, whose columns past the EOS cut left no record, and which runs
-    to the last step. Nemotron's blocks are the answer's, since its prompt sits in the
-    cache, and its steps are read straight off the plane, which only ever holds the block
-    in flight -- the commit record would misplace a pass that committed nothing.
+    Nemotron's blocks are the answer's, since its prompt sits in the cache, and its steps are
+    read straight off the plane, which only ever holds the block in flight -- the commit
+    record would misplace a pass that committed nothing.
 
-    LLaDA2.1 needs neither piece of that arithmetic. Its blocks are the sequence's, like
-    fast-dLLM's, and its close comes off coverage: it keeps scoring a block after that block
-    closes, so coverage grows one block at a time and the distinct widths are the blocks in
-    order. The commit record is the wrong instrument there twice over -- it closes a block at
-    its last write, and this sampler spends refinement passes on a block that already holds
-    no masks. `windows` checks the result against the trajectory either way, so both of those
-    surface as a refusal rather than as a plausible number on the wrong axis.
+    LLaDA2.1's blocks are the sequence's: the checkpoint reads `prompt_length //
+    block_length` off the absolute position, so the answer's first block is whatever part of
+    a block the prompt leaves over. Its close comes off coverage: it keeps scoring a block
+    after that block closes, so coverage grows one block at a time and the distinct widths
+    are the blocks in order. The commit record is the wrong instrument there twice over -- it
+    closes a block at its last write, and this sampler spends refinement passes on a block
+    that already holds no masks. `windows` checks the result against the trajectory either
+    way, so both of those surface as a refusal rather than as a plausible number on the
+    wrong axis.
 
     Dream has no blocks at all: every step is a forward pass over the whole canvas, so the
     answer is one block open for the whole trajectory. The autoregressive baselines (Gemma 4,
@@ -180,15 +174,6 @@ def block_schedule(tensor: PosteriorTensor, run: dict | None):
             "pass that as `run`")
     name, s = run["sampler"], run["sampling"]
     col, step = np.arange(tensor.P), np.arange(tensor.T)
-    if name in ("llada", "illada"):
-        B = s["block_length"] or s["gen_length"]
-        return col // B, step // (s["steps"] // (s["gen_length"] // B))
-    if name == "illada-var":
-        return col // s["block_length"], step // s["steps_per_block"]
-    if name == "fastdllm":
-        B, prompt_len = s["block_length"], len(tensor.prompt_ids)
-        block = (prompt_len + col) // B - prompt_len // B
-        return block, _closed_on_commit(block, tensor.commit_step, tensor.T)
     if name == "nemotron":
         # Blocks of the answer, not of the sequence: the prompt sits in the cache. Which
         # block a step denoised is read off the plane itself, because the plane is exactly
@@ -202,7 +187,7 @@ def block_schedule(tensor: PosteriorTensor, run: dict | None):
         live = scored.any(1)
         return block, np.where(live, block[scored.argmax(1)], -1)
     if name == "llada21":
-        # Blocks of the sequence, like fast-dLLM's: this checkpoint reads
+        # Blocks of the sequence, not of the answer: this checkpoint reads
         # `prompt_length // block_length` off the absolute position, so the answer starts
         # wherever the prompt's tail leaves off inside its first block rather than on a
         # boundary. Answer-relative blocks fit only when the prompt happens to be a whole
@@ -226,21 +211,6 @@ def block_schedule(tensor: PosteriorTensor, run: dict | None):
         # decides it. Each window is that step, so no column has a shape to resample.
         return col, step
     raise ValueError(f"no block schedule is known for sampler {name!r}")
-
-
-def _closed_on_commit(block, commit, T):
-    """[T] the block each step was denoising, for a sampler whose per-block budget is data.
-
-    A block closes on the step its last column settled: only the block in flight may write,
-    so nothing after that step belongs to it. The block the answer ends in is the exception
-    -- its columns past the EOS cut left no record -- and it runs to the last step.
-    """
-    decided = np.unique(block[commit >= 0])
-    if not len(decided):
-        return np.full(T, -1)
-    close = np.array([commit[(block == b) & (commit >= 0)].max() for b in decided])
-    close[-1] = T - 1
-    return decided[np.searchsorted(close, np.arange(T))]
 
 
 def windows(tensor: PosteriorTensor, run: dict | None = None):
