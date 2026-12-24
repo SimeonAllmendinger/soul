@@ -1,33 +1,26 @@
-"""DiffusionGemma: multinomial diffusion, native in transformers, observed rather than
-reimplemented.
+"""DiffusionGemma: multinomial diffusion through the native transformers implementation.
 
-Unlike every other adapter here this one does not write a sampling loop. `generate()` is
-public, it takes the sampler and the stopping criteria from the checkpoint's own
-generation config, and everything we need passes through one private method. So we wrap
-that method, run `generate()` untouched, and yield what it hands us. Nothing about the
-decoding policy is ours, checked against upstream by generating with
-and without the recorder and comparing the tokens.
+This adapter does not implement a sampling loop. It wraps the private method
+`_denoising_step`, runs `generate()` unmodified, and yields the intermediate values. The
+sampler and the stopping criteria come from the checkpoint's generation config. Generation
+with and without the recorder was verified to produce the same tokens.
 
-Three things the format has to bend around, all of them anticipated in the paper, Section 4.1:
+Three properties affect the stored format (see the paper, Section 4.1):
 
-    no mask token       the canvas starts as uniformly random tokens, so `mask_id` points
-                        at nothing. We use -1, a sentinel that cannot occur, which keeps
-                        record.py's canvas init and its "no mask inside the answer"
-                        assertion meaningful.
-    block-diagonal      earlier canvases are frozen in the KV cache and never recomputed,
-                        so a step only ever produces logits for the canvas in flight. Those
-                        are the columns we name; everywhere else nothing is scored.
-    nothing settles     no mask token means no commitment, and the canvas holds real
-                        tokens from step 1 on, so nothing in it says which cells the model
-                        chose and which are noise. The sampler does: `accepted_token_mask`
-                        is the set it keeps, everything else is re-randomised before the
-                        next step, and that mask is the `held` plane. It is not monotone:
-                        a position is re-noised as readily as it is kept, and an accepted
-                        token can be thrown away a step later.
+    no mask token       The canvas starts as uniformly random tokens. `mask_id` is set to -1,
+                        which cannot occur in a canvas, so the canvas initialisation and the
+                        "no mask inside the answer" assertion in record.py remain valid.
+    block-diagonal      Earlier canvases are frozen in the KV cache and not recomputed. A step
+                        yields logits only for the current canvas; all other columns are
+                        unscored.
+    no commitment       The canvas holds real tokens from the first step and does not show
+                        which of them the sampler chose. `accepted_token_mask` marks the
+                        tokens kept for the next step; all others are re-randomised. This mask
+                        is stored as the `held` plane. It is not monotone: an accepted token
+                        can be re-noised at a later step.
 
-`generate()` blocks and the logits of a whole run are far too large to buffer, so it runs
-in a thread and hands one step at a time through a queue -- the pattern
-`TextIteratorStreamer` uses for the same reason.
+`generate()` blocks, and the logits of a full run are too large to buffer. It therefore runs
+in a thread that passes one step at a time through a queue, as `TextIteratorStreamer` does.
 """
 
 import copy
@@ -42,14 +35,12 @@ from src.inference.backends.torch import resolve_device
 
 DEFAULT_MODEL_ID = "google/diffusiongemma-26B-A4B-it"
 
-# There is no mask token. -1 cannot occur in a canvas, so it marks "never generated"
-# without colliding with a real token the way any in-vocabulary id would.
+# The model has no mask token. -1 cannot occur in a canvas and marks slots never generated.
 MASK_SENTINEL = -1
 
-# No STOP_TOKEN. This checkpoint ends a turn on any of the three ids its own
-# generation_config names -- <eos>, <end_of_turn>, 50 -- and both of the first two do
-# occur in practice, so no single token finds every answer's end. `record.stop_ids` reads
-# that list off the model instead, which is the same thing generate() stops on.
+# STOP_TOKEN is not defined: the generation_config names three stop ids (<eos>,
+# <end_of_turn>, 50), and at least the first two occur in practice. `record.stop_ids` reads
+# the list from the model, which is also what generate() uses.
 
 
 @dataclass
@@ -61,15 +52,15 @@ class Meta:
 
 @dataclass
 class SamplingParams:
-    """The three knobs that are ours. Everything else -- the temperature schedule, both
-    adaptive-stopping thresholds -- comes from the checkpoint's own generation config and
-    is left alone, which is why `model_id` plus these fields still determine a trajectory.
+    """Decoding parameters set by this repository. All others, including the temperature
+    schedule and the adaptive-stopping thresholds, come from the checkpoint's generation
+    config, so `model_id` and these fields determine a trajectory.
     """
 
-    gen_length: int = 256      # -> max_new_tokens. A ceiling in canvases, not a truncation.
-    steps: int = 48            # -> max_denoising_steps, per canvas; the checkpoint's own, and
-                               #    the temperature schedule's denominator, so not a free ceiling
-    entropy_bound: float = None  # None keeps the checkpoint's own
+    gen_length: int = 256      # -> max_new_tokens, rounded up to whole canvases
+    steps: int = 48            # -> max_denoising_steps per canvas (checkpoint default); also
+                               #    the denominator of the temperature schedule
+    entropy_bound: float = None  # None keeps the checkpoint's value
 
 
 def load(model_id: str = DEFAULT_MODEL_ID, device=None):
@@ -80,8 +71,8 @@ def load(model_id: str = DEFAULT_MODEL_ID, device=None):
     try:
         tokenizer = AutoTokenizer.from_pretrained(model_id)
     except Exception:
-        # The checkpoint is multimodal, so it may only ship a processor. We want the chat
-        # template and nothing else, and the processor carries the same one.
+        # The checkpoint is multimodal and may provide only a processor, which contains the
+        # same chat template.
         from transformers import AutoProcessor
         tokenizer = AutoProcessor.from_pretrained(model_id).tokenizer
     model = DiffusionGemmaForBlockDiffusion.from_pretrained(
@@ -93,10 +84,10 @@ def load(model_id: str = DEFAULT_MODEL_ID, device=None):
 
 
 def _generation_config(model, params: SamplingParams):
-    """The checkpoint's config with our three overrides applied, and nothing else."""
+    """The checkpoint's config with the three overrides applied."""
     gc = copy.deepcopy(model.generation_config)
     gc.max_new_tokens = params.gen_length
-    gc.max_length = None            # max_new_tokens is what decides the canvas count
+    gc.max_length = None            # max_new_tokens determines the number of canvases
     gc.max_denoising_steps = params.steps
     if params.entropy_bound is not None:
         gc.sampler_config = copy.deepcopy(gc.sampler_config)
@@ -107,15 +98,14 @@ def _generation_config(model, params: SamplingParams):
 def diffusion_steps(model, prompt_ids, meta: Meta, params: SamplingParams):
     """Yield (step, canvas, logits, x, cols, held) after each denoising step.
 
-    `canvas` takes the place of `block`: the model appends one canvas at a time and stops
-    on its own end-of-turn token, so both the step count and the number of canvases come
-    out of the run. `x` is the whole answer region, slots in canvases not yet started held
-    at MASK_SENTINEL, and `logits` covers only `cols`, the canvas being denoised. `held`
-    covers `cols` too: 1 where the sampler accepted, 0 where it re-noised instead.
+    `canvas` takes the place of `block`: the model appends one canvas at a time and stops at
+    its end-of-turn token, so the numbers of steps and canvases are outcomes of the run. `x`
+    is the whole answer region, with MASK_SENTINEL in canvases not yet started. `logits` and
+    `held` cover only `cols`, the current canvas; `held` is 1 where the sampler accepted the
+    token and 0 where it re-noised it.
 
-    The wrapped step is `_denoising_step`, which sits outside every torch.compile region
-    (only the decoder forward, the sampler and the stopping criteria are compiled), so
-    wrapping it does not defeat compilation or change what runs.
+    `_denoising_step` lies outside all torch.compile regions (decoder forward, sampler and
+    stopping criteria), so wrapping it does not affect compilation.
     """
     canvas_length = model.config.canvas_length
     P = prompt_ids.shape[1]
@@ -130,10 +120,9 @@ def diffusion_steps(model, prompt_ids, meta: Meta, params: SamplingParams):
     original = model._denoising_step
 
     def hook(**kw):
-        # The step's own third output is `processed_logits`, the decoder's logits *after*
-        # the checkpoint's temperature schedule -- what the sampler acts on, not what the
-        # model believes. We want the latter, like every other adapter records, so we
-        # catch the decoder's output on its way to the processor.
+        # The third output of the step is `processed_logits`, i.e. the logits after the
+        # temperature schedule. The recorder stores the raw model logits, as for all other
+        # adapters, so they are captured at the decoder output.
         raw = []
         decoder_forward = kw["decoder_forward"]
 
@@ -143,10 +132,9 @@ def diffusion_steps(model, prompt_ids, meta: Meta, params: SamplingParams):
             return out
 
         out = original(**{**kw, "decoder_forward": tapped})
-        # `accepted_token_mask` is the sampler's own state, set by the acceptance it just
-        # ran: the cells whose token survives into the next step. Copied here and not after
-        # the hand-off -- accept_canvas is compiled with cudagraphs, which is why the step
-        # clones its own outputs, and a buffer read a step later is a different step.
+        # `accepted_token_mask` marks the tokens that survive into the next step. It must be
+        # copied here: accept_canvas is compiled with cudagraphs, and its buffers are
+        # overwritten by the next step.
         kept = kw["sampler"].accepted_token_mask.cpu().numpy().copy()
         q.put((kw["input_ids"].shape[1], out[1], raw[0], kept))
         return out
@@ -175,7 +163,7 @@ def diffusion_steps(model, prompt_ids, meta: Meta, params: SamplingParams):
             raise item
         seq_len, argmax_canvas, logits, kept = item
 
-        # Which canvas is in flight: input_ids grows by one canvas each time one finishes.
+        # Index of the current canvas: input_ids grows by one canvas whenever one finishes.
         c = (seq_len - P) // canvas_length
         cols = np.arange(c * canvas_length, (c + 1) * canvas_length)
         x[0, P + cols[0] : P + cols[-1] + 1] = argmax_canvas[0]

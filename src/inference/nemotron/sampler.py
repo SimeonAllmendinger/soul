@@ -1,55 +1,41 @@
 """Nemotron-Labs-Diffusion 14B: block diffusion over a KV-cached prefix.
 
-The checkpoint ships its own `modeling_nemotron_labs_diffusion.py` through
-`trust_remote_code`, and its `generate()` computes exactly the per-step logits we want but
-returns only `(output_ids, nfe)` -- no hook, no callback, no yield, and the denoising loop
-is inline. So `diffusion_steps` below reimplements that loop as a generator, following
-`generate()` lines 402-529.
+The checkpoint provides `modeling_nemotron_labs_diffusion.py` through `trust_remote_code`. Its
+`generate()` computes the per-step logits but returns only `(output_ids, nfe)` and offers no
+callback. `diffusion_steps` therefore reimplements the denoising loop as a generator,
+following `generate()` lines 402-529.
 
-What is *not* reimplemented is every decision the loop makes. Both helpers come off the
-checkpoint's own module at run time:
+The acceptance policy is not reimplemented. Both helpers are taken from the checkpoint's
+module at run time:
 
-    _get_num_transfer_tokens   how many positions a step may commit
-    _get_transfer_index        which ones -- top-k confidence, the threshold filter, and
-                               the forced keep that guarantees progress
+    _get_num_transfer_tokens   number of positions a step may commit
+    _get_transfer_index        selection of these positions: top-k confidence, threshold
+                               filter, and one forced commit that guarantees progress
 
-so the acceptance policy is the authors' code, not a transcription of it. What is ours is
-the bookkeeping around it: the canvas the recorder sees, and the yield.
+Three properties of the model determine the recorded planes:
 
-Three properties of the model decide how this lands in the tensor.
+    narrow plane      A forward pass covers only `x[:, block_slice]`. Closed blocks exist as
+                      keys and values in the cache, and later blocks do not exist yet. `cols`
+                      is the current block, and all other columns are NaN.
+    cached prefix     The cached prefix was written by a causal forward pass with
+                      `diffusion_lm` off (lines 504-509). Recomputing it bidirectionally, in
+                      order to score more columns, would change keys and values and hence the
+                      answer. The cache must therefore be kept.
+    seeded columns    With `causal_context` on (the authors' default), the first position of a
+                      block is not denoised but taken from the last logit of the causal pass
+                      that closed the previous block (`mask_block[:, 0] = next_token[:, 0]`,
+                      line 442). This logit is recorded for that column, because it determined
+                      the token; otherwise `PosteriorTensor.final_ids` would disagree with the
+                      canvas at block boundaries. The remaining logits of the causal pass are
+                      next-token distributions over fixed positions and are not recorded.
 
-    narrow plane      a step's forward covers `x[:, block_slice]` and nothing else; the
-                      closed blocks are keys and values in the cache, with no head running
-                      over them, and the blocks ahead do not exist yet. So `cols` is the
-                      block in flight and everything else is NaN -- by necessity, exactly
-                      as for DiffusionGemma, not by any policy of ours.
-    keep the cache    A wider plane could be had by switching the cache off, and for a
-                      fully bidirectional sampler that would change nothing. Here it does: the
-                      cached prefix was written by a *causal* forward with `diffusion_lm`
-                      off (line 504-509); recomputing it bidirectionally would give
-                      different keys, different values and a different answer. Widening
-                      this plane means running a different model.
-    seeded columns    with `causal_context` on -- the authors' default -- the first
-                      position of every block is not denoised at all: it is sampled from
-                      the last logit of the causal pass that closed the previous block
-                      (`mask_block[:, 0] = next_token[:, 0]`, line 442). That logit is what
-                      this adapter records for that column, because it is the distribution
-                      that decided the token. The rest of the causal pass is not recorded:
-                      it is a shifted next-token distribution over positions already fixed,
-                      a different quantity from the denoising distribution the plane holds.
-                      Without this, `PosteriorTensor.final_ids` would disagree with the canvas at
-                      every block boundary and `record.run` would refuse the trajectory.
+Batching requires prompts of equal length, which `record.run` ensures.
+`Ministral3Attention.forward` replaces `attention_mask` with `None` whenever `diffusion_lm` is
+set (`modeling_ministral.py:168-179`), i.e. in every denoising pass, so padding would be
+attended to without an error.
 
-`BATCHED`, but only because nothing is ever padded. Two things in upstream's loop couple
-the rows. One is not ours to fix: `Ministral3Attention.forward` replaces `attention_mask`
-with `None` whenever `diffusion_lm` is set (`modeling_ministral.py:168-179`), which is
-every denoising pass, so left padding would be attended and the damage would be silent.
-`record.run` batches only prompts of identical length, so no padding exists to be attended
-and the question does not arise; we still pin the upstream
-behaviour, because it is what the equal-length requirement rests on.
-
-The other was ours: the in-block EOS break (line 491-498) is `.any()` over the batch, so
-one row finishing stopped the block for every row. It is read per row below.
+Upstream's EOS break within a block (lines 491-498) applies `.any()` over the batch, so one
+finished row stops the block for all rows. Here the condition is evaluated per row.
 """
 
 import sys
@@ -65,10 +51,9 @@ DEFAULT_MODEL_ID = "nvidia/Nemotron-Labs-Diffusion-14B"
 
 @dataclass
 class Meta:
-    """`stop_id` is this adapter's alone: the loop below ends a block early once an
-    answer has closed, so it has to know at generation time what closes one. It is
-    resolved through `record.stop_ids`, the same function that later fixes `content_len`,
-    so the step the loop stops on and the position the cut lands on cannot disagree.
+    """`stop_id` is specific to this adapter, whose loop ends a block once the answer has
+    closed. It is resolved through `record.stop_ids`, which also determines `content_len`, so
+    the loop and the EOS cut use the same token.
     """
 
     mask_id: int
@@ -79,48 +64,47 @@ class Meta:
 
 @dataclass
 class SamplingParams:
-    """No `steps`. Upstream fixes `steps_per_block = block_length` (line 412) and breaks
-    out as soon as a block holds no masks, so `T` comes out of the run.
+    """There is no `steps` parameter. Upstream sets `steps_per_block = block_length` (line 412)
+    and leaves a block once it contains no masks, so `T` is an outcome of the run.
     """
 
-    gen_length: int = 256          # -> max_new_tokens, a ceiling in whole blocks
+    gen_length: int = 256          # -> max_new_tokens, a multiple of block_length
     block_length: int = 32         # config.block_size
-    threshold: float = 0.9         # commit anything at least this confident
+    threshold: float = 0.9         # minimum confidence to commit a token
     temperature: float = 0.0
-    # The authors' default, and a decoding parameter rather than a constant so that it
-    # reaches `decoding_key` and `manifest.json`. Deliberately not a CLI flag: turning it
-    # off changes the algorithm, not the run.
+    # The authors' default. A field, so that it enters `decoding_key` and `manifest.json`, but
+    # not a CLI flag, because disabling it changes the algorithm.
     causal_context: bool = True
 
 
 def _upstream(model):
-    """The checkpoint's own module, for the two helpers this loop delegates to.
+    """The checkpoint's own module, which provides the two helper functions.
 
-    Taken off the loaded class rather than re-fetched, so the helpers are the ones that
-    came with these weights even if the hub revision moves underneath us.
+    Taken from the loaded class, so the helpers match the loaded weights even if the hub
+    revision changes.
     """
     return sys.modules[type(model).__module__]
 
 
 def _set_diffusion_lm(model, value):
-    """Upstream's own `_set_diffusion_lm` (line 416): the attention switch that turns the
-    stack from bidirectional denoising into causal AR between blocks."""
+    """Upstream's `_set_diffusion_lm` (line 416): switches the attention between
+    bidirectional denoising and the causal pass between blocks."""
     for layer in model.encoder.layers:
         if hasattr(layer.self_attn, "diffusion_lm"):
             layer.self_attn.diffusion_lm = value
 
 
 def _seed(logit, temperature):
-    """The next block's first token, from the last logit of a causal pass. Upstream's
-    lines 429-435, which is also lines 516-521."""
+    """The next block's first token, from the last logit of a causal pass (upstream lines
+    429-435 and 516-521)."""
     if temperature > 0:
         return torch.multinomial(torch.softmax(logit / temperature, dim=-1), num_samples=1)
     return torch.argmax(logit, dim=-1, keepdim=True)
 
 
 def load(model_id: str = DEFAULT_MODEL_ID, device=None):
-    """No shims. The checkpoint declares transformers 5.0 and ships its own cross-version
-    compatibility handling, so nothing here has to be patched around it."""
+    """Load the checkpoint without modification. It declares transformers 5.0 and handles
+    version differences itself."""
     from transformers import AutoTokenizer
     from transformers.dynamic_module_utils import get_class_from_dynamic_module
 
@@ -148,14 +132,12 @@ def load(model_id: str = DEFAULT_MODEL_ID, device=None):
 def diffusion_steps(model, prompt_ids, meta: Meta, params: SamplingParams):
     """Yield (step, block, logits, x, cols) after each denoising step.
 
-    `logits` covers exactly `cols`, the block in flight, and is already stripped of the
-    prompt. `x` is the whole ceiling-width canvas, yielded after the commit, which is the
-    lag `record.held_plane` expects; blocks not yet appended stay at `mask_id`, which is
-    what "never generated" looks like and is what `content_len` records.
+    `logits` covers `cols`, the current block, without the prompt. `x` is the canvas at full
+    `gen_length`, yielded after the commit as `record.held_plane` expects. Blocks not yet
+    appended hold `mask_id`.
 
-    The canvas the *model* sees is only ever `x[:, :P + (block + 1) * block_length]` --
-    the ceiling exists solely in what this yields, because `record.record` fixes the
-    canvas width `G` from the first step.
+    The model itself only receives the canvas up to the current block. The full width is
+    yielded because `record.record` determines the canvas width `G` from the first step.
     """
     up = _upstream(model)
     B, P = prompt_ids.shape
@@ -170,7 +152,7 @@ def diffusion_steps(model, prompt_ids, meta: Meta, params: SamplingParams):
                    dtype=prompt_ids.dtype, device=prompt_ids.device)
     x[:, :P] = prompt_ids
 
-    # The prefill: the KV cache for the prompt, and the first block's seed.
+    # Prefill: the KV cache for the prompt and the seed of the first block.
     if params.causal_context:
         _set_diffusion_lm(model, False)
     out = model(prompt_ids, use_cache=True, use_causal_mask=params.causal_context)
@@ -190,13 +172,10 @@ def diffusion_steps(model, prompt_ids, meta: Meta, params: SamplingParams):
             x[:, lo] = _seed(seed_logit, params.temperature)[:, 0]
 
         schedule = up._get_num_transfer_tokens(x[:, blk] == mask_id, L)
-        # Per row, not per batch. Upstream's in-block stop below is `.any()` over the
-        # batch, so one row closing its answer ended the block for every row and left the
-        # others holding masks mid-answer. Frozen here instead: a done row takes no more
-        # transfers, so its block holds exactly what it held when it stopped, and the
-        # causal pass that closes the block sees what a solo run would have given it. The
-        # passes it sits through are extra recorded steps, which `record.record` trims off
-        # the row.
+        # Tracked per row. Upstream's stopping condition below uses `.any()` over the batch, so
+        # one finished row would end the block while other rows still contain masks. A finished
+        # row receives no further transfers, so its block is identical to that of a run with
+        # batch size one. `record.record` trims the additional steps.
         done = torch.zeros(B, dtype=torch.bool, device=x.device)
 
         for i in range(L):
@@ -215,9 +194,8 @@ def diffusion_steps(model, prompt_ids, meta: Meta, params: SamplingParams):
             cur[transfer] = x0[transfer]
             x[:, blk] = cur
 
-            # The seeded column was decided by the causal pass, not by this one. Its own
-            # logit is the distribution the token came from, so that is what the plane
-            # gets; the denoising logits there are the model re-reading a settled cell.
+            # The seeded column was determined by the causal pass, so the logit of that pass is
+            # recorded for it.
             if params.causal_context and i == 0:
                 out_logits = torch.cat([seed_logit.unsqueeze(1), logits[:, 1:]], dim=1)
             else:
@@ -226,11 +204,10 @@ def diffusion_steps(model, prompt_ids, meta: Meta, params: SamplingParams):
             yield step, block, out_logits, x, cols
             step += 1
 
-            # Upstream's in-block stop (line 491-498), read per row: a block stops being
-            # refined once an answer in it has closed with nothing left blank before the
-            # stop token. Everything it leaves masked sits past that answer's end and is
-            # removed by the EOS cut. Upstream's `.any()` over the batch is the one thing
-            # here that is not verbatim -- at batch one the two are the same test.
+            # Upstream's stopping condition within a block (lines 491-498), evaluated per row: a
+            # row is finished once the block contains a stop token with no blank before it. Any
+            # remaining masks lie after the end of the answer and are removed by the EOS cut. At
+            # batch size one this is identical to upstream.
             block_tokens = x[:, blk]
             eos_mask = block_tokens == meta.stop_id
             after_eos = eos_mask.cumsum(dim=1).bool()
@@ -239,9 +216,8 @@ def diffusion_steps(model, prompt_ids, meta: Meta, params: SamplingParams):
             if bool(done.all()):
                 break
 
-        # The causal pass that closes the block: it writes the block into the cache and
-        # draws the next block's seed. It runs because the algorithm runs it; its logits
-        # are not recorded, bar the one that becomes a seed.
+        # The causal pass that closes the block writes it to the cache and provides the seed of
+        # the next block. Of its logits, only the seed's is recorded.
         if params.causal_context:
             _set_diffusion_lm(model, False)
         out = model(x[:, blk], past_key_values=past, use_cache=True,

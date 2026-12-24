@@ -1,25 +1,18 @@
-"""The learned probe: small convolutions over `[C, tau, position]`.
+"""Convolutional probe over `[C, tau, position]`.
 
-Small on purpose, and the reason is the label counts rather than taste. `gap_vs_ambiguity`
--- the task the paper turns on -- has a few hundred items a side; `R` has 111 positives.
-A network with more capacity than that supports will separate the training fold perfectly
-and report its memorization as a result, so the architecture is fixed at roughly 6k
-parameters (two 3x3 blocks, 16 then 32 channels, global pooling, one linear head) and left
-there. It is not tuned per task, for the reason `classify.py` gives for not tuning the
-other two models: with ~5k items and weak effects, a tuning loop mostly fits noise, and the
-question is whether there is signal at all.
+The architecture is fixed at roughly 6k parameters: two 3x3 convolution blocks with 16 and 32
+channels, global pooling, and one linear head. The size is limited by the number of labeled
+prompts (1,295 in the smallest class), since a larger network could memorise the training fold.
+As for the signal classifiers, no hyperparameters are tuned per task.
 
-What the filters are free to learn is local structure in (tau, position) that the
-position-averaged curves cannot carry: a burst of flips at one point in the denoising
-window, entropy and Rényi-2 diverging late in a block, uncertainty sitting at the head of
-the answer rather than spread along it. Whether any of that exists is the question, and the
-answer is allowed to be no.
+The filters can learn local structure in (tau, position) that position-averaged curves do not
+represent, e.g. a burst of flips at one point in time, entropy and Rényi-2 diverging late in a
+block, or uncertainty concentrated at the start of the answer.
 
-The interface is sklearn's -- `fit(X, y)`, `predict_proba(X)`, `classes_` -- so
-`classify.scores` and the plotting in notebook 05 consume a CNN row exactly as they consume
-a gradient-boosting one. Multiclass throughout, because `grid_cell` has four.
+The class follows the sklearn interface (`fit(X, y)`, `predict_proba(X)`, `classes_`), so
+`classify.scores` applies unchanged.
 
-torch is imported in the constructor, so the rest of the package imports without it.
+torch is imported in the constructor, so the package can be imported without it.
 """
 
 from __future__ import annotations
@@ -57,10 +50,8 @@ class CNN:
         class MeanMax(nn.Module):
             """Global mean and max over (tau, position), concatenated.
 
-            Mean asks how much of this there is overall, max asks whether it is anywhere at
-            all. A burst occupying three cells survives the max and is washed out by the
-            mean, so keeping both lets one filter serve a diffuse signature and a localized
-            one.
+            The mean measures how strongly a filter responds overall, the maximum whether it
+            responds anywhere. Together they capture both diffuse and localized patterns.
             """
 
             def forward(self, x):
@@ -75,17 +66,15 @@ class CNN:
             MeanMax(), nn.Dropout(self.dropout), nn.Linear(4 * w, n_classes),
         )
 
-    # --- the sklearn interface classify.scores expects ---
+    # --- sklearn interface ---
 
     def fit(self, X: np.ndarray, y):
         import torch
         from torch.utils.data import DataLoader, TensorDataset
 
-        # One thread, for the reason `classify.py` gives for its own `threadpool_limits(1)`
-        # -- except here it is not about speed. torch ships its own libomp and anaconda's
-        # numpy/sklearn stack loads another; with both resident and both threading, a fit
-        # that follows a `pipeline.build` in the same process segfaults outright (exit 139).
-        # Pinning torch to one thread is what keeps the two out of each other's pools.
+        # Limit torch to one thread. torch and the numpy/sklearn stack of anaconda each load
+        # their own libomp; with both using several threads, a fit after `pipeline.build` in
+        # the same process causes a segmentation fault (exit 139).
         torch.set_num_threads(1)
         torch.manual_seed(self.seed)
         rng = np.random.default_rng(self.seed)
@@ -100,22 +89,20 @@ class CNN:
             self.classes_ = np.array(sorted(set(y.tolist())))
             codes = np.searchsorted(self.classes_, y).astype(np.int64)
 
-        # Channel statistics from the training rows only: standardizing anywhere earlier
-        # would fold the test fold into every array in the run.
+        # Channel statistics from the training rows only, to avoid leakage from the test fold.
         self._mu = X.mean(axis=(0, 2, 3), keepdims=True)
         self._sd = X.std(axis=(0, 2, 3), keepdims=True) + 1e-6
 
-        # An inner split for early stopping, carved out of train, so the stopping decision
-        # is as untouched by the test fold as the weights are.
+        # Inner split of the training fold for early stopping; the test fold is not used.
         order = rng.permutation(len(X))
         n_val = max(int(self.val_frac * len(X)), 1)
         va, tr = order[:n_val], order[n_val:]
         if self.multilabel_:
             if min(codes[tr].sum(axis=0).min(), codes[va].sum(axis=0).min()) == 0:
-                va = tr = order                          # a head with no positive either side
+                va = tr = order                          # a head lacks positives in one split
         elif len(set(codes[tr].tolist())) < len(self.classes_) or \
              len(set(codes[va].tolist())) < len(self.classes_):
-            va = tr = order                              # too few of some class to hold out
+            va = tr = order                              # too few items of a class to hold out
 
         def to_torch(rows):
             return (torch.from_numpy((X[rows] - self._mu) / self._sd),
@@ -126,8 +113,8 @@ class CNN:
 
         self._net = self._build(X.shape[1], len(self.classes_))
         if self.multilabel_:
-            # One sigmoid per head. `pos_weight` is negatives over positives, the same
-            # rebalancing the multiclass branch does through the class weights.
+            # One sigmoid per head. `pos_weight` is the ratio of negatives to positives,
+            # corresponding to the class weights in the multiclass case.
             pos = codes[tr].sum(axis=0)
             loss_fn = torch.nn.BCEWithLogitsLoss(pos_weight=torch.tensor(
                 (len(tr) - pos) / np.maximum(pos, 1), dtype=torch.float32))

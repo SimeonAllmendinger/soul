@@ -1,4 +1,4 @@
-"""DiffusionGemma adapter: multinomial diffusion, recorded by watching upstream generate()."""
+"""DiffusionGemma adapter: multinomial diffusion, recorded from upstream generate()."""
 
 from .sampler import (
     DEFAULT_MODEL_ID,

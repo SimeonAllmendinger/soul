@@ -4,17 +4,14 @@ numpy>=2.0
 
 # The signal classifiers and the probe's evaluation.
 scikit-learn>=1.5
-threadpoolctl>=3.1   # pins gradient boosting to one thread; it oversubscribes otherwise
+threadpoolctl>=3.1   # limits gradient boosting to one thread to avoid oversubscription
 joblib>=1.4
 
-# Inference. mlx publishes wheels for Apple silicon only, so these install nowhere else
-# and `python -m src.inference` is simply unavailable there; the marker keeps
-# `uv pip install -r requirements.txt` working on every other platform.
+# MLX backend. Wheels exist for Apple silicon only; the markers skip them on other platforms.
 mlx>=0.29; platform_system == "Darwin" and platform_machine == "arm64"
 mlx-lm>=0.31.3; platform_system == "Darwin" and platform_machine == "arm64"
 
-# The torch backend. Unlike mlx these install everywhere, which is the point: the same
-# adapters run on an H100 box where mlx does not exist. torch also trains the probe.
+# Torch backend, available on all platforms. torch is also used to train the probe.
 torch>=2.5
 transformers>=5.15
 accelerate>=1.0

@@ -1,4 +1,4 @@
-"""Reading raw sources and writing the pool."""
+"""JSON and JSONL input and output."""
 
 from __future__ import annotations
 

@@ -1,16 +1,15 @@
-"""Restore the CLAMBER prompt text that `data/soul.jsonl` withholds.
+"""Restore the CLAMBER prompt text withheld from `data/soul.jsonl`.
 
-CLAMBER states no licence -- neither of its repositories carries a LICENSE file and the
-paper grants no terms -- so this benchmark ships its 1,597 CLAMBER rows with their labels,
-rarity score and prompt hash, but without the prompt text. This script fetches the text
-from the pinned upstream commit and writes it back:
+CLAMBER states no licence: neither of its repositories contains a LICENSE file, and the
+paper grants no terms. The benchmark therefore distributes its 1,597 CLAMBER rows with
+labels, rarity score and prompt hash, but without the prompt text. This script fetches the
+text from the pinned upstream commit and writes it back:
 
-    python scripts/fetch_clamber.py                 # in place, next to this repo's data
+    python scripts/fetch_clamber.py                 # in place
     python scripts/fetch_clamber.py --out /tmp/soul.jsonl
 
-Every restored prompt is checked against the `prompt_sha256` recorded for it, so a
-mismatch (a different commit, a changed file) is an error rather than a silent difference
-between your copy of the benchmark and the one the paper reports.
+Each restored prompt is checked against its recorded `prompt_sha256`; a mismatch raises an
+error.
 """
 
 from __future__ import annotations
@@ -21,8 +20,8 @@ import json
 import urllib.request
 from pathlib import Path
 
-#: The commit the benchmark was built from. CLAMBER wraps each object in a JSON string,
-#: and has no native ids, so an id is the 1-based line number the object was read from.
+#: Upstream commit the benchmark was built from. CLAMBER wraps each object in a JSON string
+#: and has no native ids, so the id is the 1-based line number of the object.
 URL = ("https://raw.githubusercontent.com/zt991211/CLAMBER/"
        "26ab703196cb3636e1238db33f765b0b83737e5b/clamber_benchmark.jsonl")
 PREFIX = "clamber/benchmark/"

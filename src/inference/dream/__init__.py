@@ -1,4 +1,4 @@
-"""Dream-7B adapter: masked diffusion, recorded by watching upstream's own loop."""
+"""Dream-7B adapter: masked diffusion, recorded from the upstream sampling loop."""
 
 from .sampler import (
     DEFAULT_MODEL_ID,
@@ -9,9 +9,9 @@ from .sampler import (
 )
 
 BACKEND = "torch"
-# Records more than one prompt per forward pass. Nothing here had to be written over
-# [B, L]: `diffusion_generate` already takes a padding mask, extends it over the canvas
-# and derives the position indices from it, and its reveal budget is per row.
+# Supports several prompts per forward pass: `diffusion_generate` accepts a padding mask,
+# extends it over the canvas, derives the position indices from it, and applies its reveal
+# budget per row.
 BATCHED = True
 
 __all__ = [

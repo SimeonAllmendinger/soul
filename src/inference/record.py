@@ -1,29 +1,23 @@
-"""Stage A: run the model once per prompt and record the denoising trajectory.
+"""Run a model once per prompt and record the denoising trajectory.
 
-Everything here needs the generating dLLM's weights resident. That is the whole
-criterion for what belongs in this stage -- including MCNLL, which looks like plain
-arithmetic but needs a fresh batch of forward passes over re-masked answers.
-
-Written against the adapter contract, not against any one sampler:
+This module contains everything that needs the generating model's weights. It is written
+against the adapter contract:
 
     load(model_id)                            -> (model, tokenizer, meta)
     diffusion_steps(model, prompt_ids, meta, params) -> yields (step, block, logits, x)
     SamplingParams                            -> the adapter's own dataclass
 
-so a new model means a new module plus one SAMPLERS entry, and nothing here changes.
+A new model requires a new adapter module and one entry in SAMPLERS.
 
-An adapter that can record several prompts in one forward pass says `BATCHED = True` and
-may accept a fifth argument, `attn`, the left-padding mask from `be.prompt_array`. Positive
-declaration on purpose: a sampler that says nothing is run one prompt at a time, which is
-the answer that is never wrong. `run` refuses a larger batch for anything else before it
-loads a model.
+An adapter that can process several prompts per forward pass declares `BATCHED = True` and may
+accept a fifth argument, `attn`, the left-padding mask from `be.prompt_array`. For all other
+adapters `run` rejects batch sizes above one before loading a model.
 
-In practice that mask is always `None`, because `batch_grid` puts only prompts of one exact
-tokenised length in a batch and there is nothing to pad. Two samplers can batch *only* on
-that condition -- `nemotron` attends its own padding without saying so, `llada21` aligns its
-blocks to absolute positions -- and it buys the rest of them something as well: passing a
-mask at all moves a model onto a different attention kernel, so without it a batched row
-runs the arithmetic a solo row runs.
+`batch_grid` forms batches of equal tokenised length, so `attn` is always `None` in practice.
+Two samplers depend on this: `nemotron` would attend to padding without an error, and
+`llada21` aligns its blocks to absolute positions. For the others it ensures that a batched
+row uses the same attention kernel as a single one, since passing a mask selects a different
+kernel.
 """
 
 import hashlib
@@ -44,7 +38,7 @@ from src.common.io import read_jsonl
 from src.inference import backends, posterior
 
 SAMPLERS = {
-    # The four diffusion LMs of the paper, and the three causal LMs they are matched with.
+    # The four diffusion LMs of the paper and their three matched causal LMs.
     "diffusiongemma": "src.inference.diffusiongemma",
     "dream": "src.inference.dream",
     "nemotron": "src.inference.nemotron",
@@ -54,7 +48,7 @@ SAMPLERS = {
     "ministral3": "src.inference.ministral3",
 }
 
-# Defined with the format it describes; re-exported so callers can keep asking record.
+# Defined in `posterior` together with the format; re-exported for callers of this module.
 RECORD_SCHEMA = posterior.RECORD_SCHEMA
 
 
@@ -67,17 +61,14 @@ class MissingPrompts(RuntimeError):
 
 
 class Disagreement(AssertionError):
-    """`replay` did not reproduce the canvas the sampler produced.
+    """The derived final tokens differ from the canvas the sampler produced.
 
-    Raised in place of a bare assert so the evidence survives the crash. The count alone
-    says a column is wrong and nothing about which one or why, and the trajectory is
-    normally dropped on the way out, so every diagnosis otherwise costs another run of the
-    model plus a guess. This writes the row as it stood to `<out_dir>/failed/<id>.npz` and
-    names the file, alongside the canvas the sampler really ended on and the ids `replay`
-    derived from the planes -- the two things whose difference is the bug.
+    Writes the evidence to `<out_dir>/failed/<id>.npz`: the derived ids, the sampler's final
+    canvas, and the planes from which the ids were derived. The trajectory itself is not saved
+    in this case, so a diagnosis would otherwise require another model run.
 
-    Rare and real: it fired once in eleven prompts on a batched LLaDA2.1 run, one column of
-    128, and never at batch one. Whatever explains that is in this file.
+    Observed once in eleven prompts of a batched LLaDA2.1 run (one column of 128) and never at
+    batch size one.
     """
 
     def __init__(self, prompt_id, derived, canvas, content_len, arrays, out_dir, tensor):
@@ -86,9 +77,9 @@ class Disagreement(AssertionError):
         dest.parent.mkdir(parents=True, exist_ok=True)
         np.savez_compressed(
             dest,
-            # the disagreement itself
+            # the disagreement
             derived=derived, canvas=canvas[:content_len], wrong=wrong,
-            # the planes it was derived from, untrimmed by the EOS cut's saving
+            # the planes from which `derived` was computed
             **{k: v for k, v in arrays.items() if isinstance(v, np.ndarray)},
             content_len=content_len, prompt_id=prompt_id, mask_id=tensor.mask_id,
         )
@@ -103,7 +94,7 @@ class Disagreement(AssertionError):
 
 
 def decoding_key(model_id, params):
-    """Short digest of everything that determines a trajectory's *contents*."""
+    """Short digest of all parameters that determine a trajectory's contents."""
     payload = json.dumps(
         {"model_id": model_id, "sampling": vars(params)},
         sort_keys=True,
@@ -112,10 +103,10 @@ def decoding_key(model_id, params):
 
 
 def _vintage(path):
-    """(record_schema, decoding_key, seconds, mask_id) of a recorded trajectory.
+    """(record_schema, decoding_key, seconds) of a recorded trajectory.
 
-    Reads four scalars, not the arrays: np.load is lazy, so classifying a whole run is
-    cheap enough to do before the model is loaded.
+    np.load is lazy, so only these scalars are read and a whole run can be classified before
+    the model is loaded.
     """
     try:
         with np.load(path, allow_pickle=False) as d:
@@ -128,7 +119,7 @@ def _vintage(path):
 
 
 def classify(prompts, traj_dir, key):
-    """Split prompts into (current, stale, missing). `stale` rows carry a reason."""
+    """Split prompts into (current, stale, missing, seconds). `stale` rows include a reason."""
     current, stale, missing, seconds = [], [], [], []
     for row in prompts:
         path = traj_dir / f"{slug(row['id'])}.npz"
@@ -157,28 +148,24 @@ def adapter(name: str):
 
 
 def stop_ids(mod, tokenizer, model=None):
-    """The tokens that end an answer, for this adapter. Always a set: a model may name
-    several, and `generate()` stops on whichever arrives first.
+    """The set of token ids that end an answer for this adapter.
 
-    Three sources, most specific first:
+    Three sources, in order of precedence:
 
-      * `STOP_TOKEN` on the adapter, for a sampler whose own loop stops on a token it
-        names, such as `<|im_end|>`. Declared as a name, so it is resolved here.
-      * the model's `generation_config.eos_token_id`, which is what upstream `generate()`
-        itself stops on. DiffusionGemma names three.
-      * the tokenizer's eos, for an adapter carrying neither.
+      * `STOP_TOKEN` on the adapter, given as a token string such as `<|im_end|>`, for samplers
+        whose own loop stops on it.
+      * the model's `generation_config.eos_token_id`, which upstream `generate()` uses. It may
+        contain several ids; DiffusionGemma defines three.
+      * the tokenizer's eos token.
 
-    Guessing wrong is not harmless: `content_len` then runs past the answer and the
-    "mask token inside the answer" assertion in `run` fires for what is really a
-    stop-token mismatch.
+    With a wrong stop token, `content_len` extends beyond the answer and the "mask token inside
+    the answer" assertion in `run` fails.
     """
     token = getattr(mod, "STOP_TOKEN", None)
     if token is not None:
         tid = tokenizer.convert_tokens_to_ids(token)
-        # An unknown name does not come back as None. `convert_tokens_to_ids` answers it
-        # with the *unknown* token's own id, so a STOP_TOKEN this tokenizer has never
-        # heard of arrives as a plausible integer that no canvas will ever contain.
-        # Comparing against unk is the only thing that catches it.
+        # `convert_tokens_to_ids` returns the unknown-token id for an unknown string, not
+        # None, so the result must be compared with that id.
         unk = getattr(tokenizer, "unk_token_id", None)
         if tid is None or (tid == unk and token != getattr(tokenizer, "unk_token", None)):
             raise ValueError(
@@ -196,16 +183,15 @@ def stop_ids(mod, tokenizer, model=None):
 
 
 def backend_for(mod):
-    """The backend an adapter asks for. Anything that stays quiet gets MLX, which is what
-    LLaDA has always used."""
+    """The backend declared by an adapter; MLX by default."""
     return backends.load(getattr(mod, "BACKEND", "mlx"))
 
 
 def load_prompts(path, take=None):
     """Read the benchmark (`data/soul.jsonl`), one row per prompt.
 
-    Only `id` and `prompt` are used here. The labels are joined onto the signals by id in
-    `features.run`, so a trajectory never freezes a label into itself.
+    Only `id` and `prompt` are used here. Labels are joined to the signals by id in
+    `features.run` and are not stored in the trajectory.
     """
     path = Path(path)
     if not path.exists():
@@ -233,54 +219,45 @@ def load_prompts(path, take=None):
 
 
 def slug(prompt_id):
-    """Filename-safe form of a pool id.
+    """Filename-safe form of a prompt id.
 
-    Stage 2 ids look like `ambigqa/train/-1234567890`; the slashes would otherwise
-    create directories. The true id is stored inside the npz, so this is only a key.
+    Ids such as `ambigqa/train/-1234567890` contain slashes. The original id is stored inside
+    the npz file.
     """
     return re.sub(r"[^A-Za-z0-9._-]", "_", prompt_id)
 
 
 def _chat_ids(tokenizer, prompt):
-    """Prompt token ids, however the tokenizer prefers to hand them over.
+    """Prompt token ids as a list, independent of the tokenizer's return type.
 
-    mlx_lm wraps its tokenizer and returns a plain list; raw transformers returns a
-    BatchEncoding. Normalising here keeps every adapter free of the difference.
+    mlx_lm returns a plain list, transformers a BatchEncoding.
     """
     out = tokenizer.apply_chat_template(
         [{"role": "user", "content": prompt}], add_generation_prompt=True
     )
     ids = out["input_ids"] if not isinstance(out, (list, tuple)) else out
-    if ids and isinstance(ids[0], (list, tuple)):     # some templates batch by default
+    if ids and isinstance(ids[0], (list, tuple)):     # some templates return a batch
         ids = ids[0]
     return list(ids)
 
 
 def answer_end(canvas, end_ids, width):
-    """First stop token in one canvas, or `width` if it holds none.
+    """Position of the first stop token in a canvas, or `width` if there is none.
 
-    Used once, on the final canvas, to fix `content_len` and with it the EOS cut. It is not
-    recorded per step: `argmax_id` is the canvas at any step, so the whole length-revision
-    trace reads back out of the distributions -- lossy only where the cut removed the
-    evidence, which is a consequence of the cut and not a thing to paper over.
+    Applied to the final canvas to determine `content_len` and the EOS cut.
     """
     hit = np.flatnonzero(np.isin(canvas, list(end_ids))) if end_ids else np.empty(0, int)
     return int(hit[0]) if len(hit) else width
 
 
 def held_plane(canvas, held, mask_id, G):
-    """[T, G] bool: 1 where a cell carries its token into the next step.
+    """[T, G] bool: 1 where a cell keeps its token for the next step.
 
-    Two shapes of sampler, one meaning. Where the model has a mask token, a cell carries a
-    token the moment its slot stops holding a mask, and it carries it for good -- so the
-    canvas after each step is the plane. Where it has none -- DiffusionGemma -- every cell
-    always holds some token and most of them are noise; what carries over is what the
-    sampler accepted, nothing in the canvas says which, and the adapter hands that mask
-    over per step instead.
+    With a mask token, a cell keeps its token as soon as its slot is no longer masked, so the
+    plane follows from the canvas after each step. Without one (DiffusionGemma), every cell
+    always holds a token, and the adapter supplies the sampler's acceptance mask per step.
 
-    Stored rather than derived. Every position inside the block in flight is now scored on
-    every step it is in flight, so the shape of the scored set no longer says when a
-    column stopped moving; this plane is the only place that fact survives.
+    The plane is stored because the set of scored cells does not show when a column settled.
     """
     if mask_id >= 0:
         return np.stack([c != mask_id for c in canvas])
@@ -288,63 +265,42 @@ def held_plane(canvas, held, mask_id, G):
 
 
 def _block_end_step(blocks, t):
-    """One past the last step of the block that step `t` fell in.
+    """One past the last step of the block to which step `t` belongs.
 
-    A row is finished the moment its last blank inside the cut is filled, but the block
-    that happened in goes on being denoised to its end, and those steps are the row's --
-    a solo run would have spent them identically. Only whole blocks after it are the
-    batch's doing.
+    A row is complete once its last blank inside the cut is filled, but its block is still
+    denoised to the end, as it would be at batch size one. Only later blocks are due to other
+    rows in the batch.
     """
     return len(blocks) - blocks[::-1].index(blocks[t])
 
 
 def record(be, steps_module, model, prompt_ids, meta, params, end_ids=(), attn=None):
-    """Drain the sampler and reduce each step into the posterior tensor.
+    """Run the sampler and reduce each step into the posterior tensor.
 
-    Returns `(rows, canvas)`: one `arrays` dict per row of the batch, and the full
-    [T, B, G] plane of what the sampler had on its canvas after each step. The canvas is
-    *not* stored -- `PosteriorTensor.final_ids` derives what survives of it from `held` and
-    `argmax_id` -- but `run` needs it to decode the answer, and the assertion there is what
-    keeps that derivation honest.
+    Returns `(rows, canvas)`: one `arrays` dict per row of the batch, and the [T, B, G] canvas
+    after each step. The canvas is not stored, since `PosteriorTensor.final_ids` derives the
+    final tokens from the planes; `run` uses it to decode the answer and to verify this
+    derivation.
 
-    One code path, whatever the batch size. Batch one is the degenerate case rather than a
-    branch of its own: every invariant below -- the block window, the EOS cut, the per-row
-    trim -- would otherwise exist twice and drift, and the drift is silent, because a wrong
-    `content_len` still produces a file that loads.
+    `attn` is the padding mask from `be.prompt_array`, or `None` if no row was padded.
 
-    `attn` is the padding mask from `be.prompt_array`, forwarded to samplers that accept
-    one. It is `None` whenever no row was padded, which is always so at batch one.
-
-    Every column a step had logits for is scored: four full-vocabulary numbers per position
-    per step, which is the whole of what the format keeps. Nothing is dropped for being
-    outside the block in flight -- a block already closed holds the model's reading of
-    positions it has no choice left at, a block not yet opened holds its prior over a
-    region it has not been asked about, and both are the data this stage exists to keep.
-    What the model never computed is the only thing NaN marks: the blocks a variable-length
+    Every column for which a step produced logits is scored, including closed blocks and blocks
+    not yet opened. NaN marks only what the model did not compute: blocks a variable-length
     sampler has not appended yet, and the prefix DiffusionGemma has frozen into its cache.
 
-    Then the EOS cut. Nothing is kept past the answer's end, the stop token itself
-    included -- that is the one position where the decision to stop is visible, so the cut
-    is `p > content_len` and not `>=`. It happens here rather than online because
-    `content_len` is not known until the trajectory is over.
+    The EOS cut then removes everything after the stop token (`p > content_len`); the stop token
+    itself is kept. The cut is applied at the end, because `content_len` is known only once the
+    trajectory is complete.
 
-    Nothing about the sampler's schedule is recorded. The block a step was denoising is
-    that run's decoding policy, which `manifest.json` already states once, and which every
-    reader recovers the same way it always could -- `t // steps_per_block`, the block width
-    off the same file. It is not a plane, and it never was.
+    The block schedule is decoding policy and is stored in `manifest.json`, not here.
 
-    A sampler yields `(step, block, logits, x)`, and may add a fifth element: the
-    ascending gen-region positions its logits actually cover. A sampler that grows its
-    canvas, or caches what it has decoded, does not produce logits for the whole width, so
-    the rest of that step's plane holds nothing. Those positions get NaN statistics, which
-    says "not computed" rather than inventing a distribution for them.
+    A sampler yields `(step, block, logits, x)` and optionally two further elements. The fifth
+    lists the answer positions covered by its logits, in ascending order, for samplers that
+    extend their canvas or cache decoded blocks; all other positions of that step are NaN. The
+    sixth marks which of these columns the step accepted (DiffusionGemma) or wrote (LLaDA2.1),
+    where the canvas does not show this.
 
-    A sixth element is which of those columns the step kept. Only a sampler whose canvas
-    holds no masks has to say: everywhere else the canvas itself says it, and `held_plane`
-    reads it off there.
-
-    Framework-specific work lives in `be`, a module from src.inference.backends, so this
-    loop is the same for MLX and torch.
+    Framework-specific operations are provided by `be`, a module from src.inference.backends.
     """
     P = prompt_ids.shape[1]
     mask_id = int(meta.mask_id)
@@ -353,8 +309,7 @@ def record(be, steps_module, model, prompt_ids, meta, params, end_ids=(), attn=N
     canvas, windows, held, blocks = [], [], [], []
     plane_steps = []
 
-    # Only a sampler that can batch accepts the mask, and only a batch that padded has one
-    # to give. Everything else keeps the four-argument call it has always had.
+    # Only batched samplers accept the mask.
     kw = {"attn": attn} if attn is not None else {}
 
     for _t, item in enumerate(
@@ -365,27 +320,20 @@ def record(be, steps_module, model, prompt_ids, meta, params, end_ids=(), attn=N
         xg = be.gen_state(x, P)
 
         if G is None:
-            # The canvas width is a property of this trajectory, not of the flags: a
-            # sampler that aligns its blocks generates a few slots more than gen_length.
-            # Read off the shape, which is host metadata and costs no synchronisation.
+            # The canvas can be wider than gen_length if a sampler aligns its blocks. Reading
+            # the shape requires no synchronisation.
             G = xg.shape[-1]
         cols = np.arange(G) if supplied is None else supplied
 
-        # A sampler that names its own columns hands over logits already stripped of the
-        # prompt; one that does not yields the whole sequence, prompt included.
+        # Logits yielded with explicit columns exclude the prompt; all others include it.
         plane_steps.append(be.reduce_step(logits, 0 if supplied is not None else P))
-        # Everything the step produced logits for is kept: the block in flight, every block
-        # already closed, and -- where the sampler runs the whole canvas every pass -- the
-        # blocks ahead of it too. `cols` is the only window, and it is the model's own. A
-        # column outside it had no forward pass behind it, which is the one thing NaN is
-        # here to say; a column the sampler merely was not deciding at is a distribution
-        # like any other, and the block schedule in `manifest.json` says which is which.
+        # All columns with logits are kept, regardless of the block they belong to. Columns
+        # outside `cols` had no forward pass and remain NaN.
         blocks.append(block)
         windows.append(cols)
 
         if kept is not None:
-            # [B, G]. DiffusionGemma hands over one row, being batch-one by construction;
-            # LLaDA2.1 hands over the whole batch, so both shapes arrive here.
+            # [B, G]. DiffusionGemma returns a single row, LLaDA2.1 the whole batch.
             k = np.atleast_2d(np.asarray(kept))
             full = np.zeros((k.shape[0], G), dtype=bool)
             full[:, cols] = k
@@ -393,12 +341,11 @@ def record(be, steps_module, model, prompt_ids, meta, params, end_ids=(), attn=N
 
         canvas.append(xg)
 
-    # The single crossing. Everything above stayed on whatever device the model is on.
+    # The only transfer to the host.
     planes_host = be.to_host(plane_steps)       # [T, 4, B, G]
     canvas = be.to_host(canvas)                 # [T, B, G]
 
-    # `wrote` carries a row per batch row, or one row standing for the batch -- which is
-    # only DiffusionGemma, batch-one by construction.
+    # One row per batch row, or a single row for DiffusionGemma, which runs at batch size one.
     wrote = np.stack(held) if held else None        # [T, rows, G]
     assert wrote is None or wrote.shape[1] in (1, canvas.shape[1]), (
         f"{steps_module.__name__} wrote a plane of {wrote.shape[1]} rows at batch "
@@ -415,66 +362,48 @@ def record(be, steps_module, model, prompt_ids, meta, params, end_ids=(), attn=N
                 plane[t, cols] = planes_host[t, k, b][:len(cols)]
             arrays[name] = plane
 
-        # What the sampler wrote, per step, where it says so. The only way to know for a
-        # sampler that rewrites what it wrote: its own rule turns on a confidence it
-        # computes in the logits' dtype, while `max_prob` is stored in float32 for the
-        # entropy's sake, and the two fall on opposite sides of the threshold often enough
-        # to matter -- results/llada21-repro3, column 39 at 0.501 against 0.500. Replaying
-        # the rule from the stored number cannot agree with a decision made on another.
-        #
-        # Derived where the sampler stays quiet: a canvas that ratchets writes a column
-        # exactly once, on the step it stops being blank, and `held` already says when.
+        # The cells accepted or written per step, where the sampler reports them. LLaDA2.1 must
+        # report its writes: its rule uses a confidence in the logits' dtype, `max_prob` is
+        # stored in float32, and the two can fall on opposite sides of the threshold
+        # (results/llada21-repro3, column 39: 0.501 against 0.500). For the other samplers
+        # `held` shows when a column was written.
         row = None if wrote is None else wrote[:, 0 if wrote.shape[1] == 1 else b]
         arrays["held"] = held_plane(canvas[:, b], list(row) if row is not None else [],
                                     mask_id, G)
-        # The mask token is what splits the two meanings a supplied plane can carry.
-        # Without one -- DiffusionGemma -- the adapter is saying which cells it *accepted*,
-        # which is this sampler's `held` and nothing more; its canvas never says so itself.
-        # With one, the canvas already gives `held`, and what the adapter adds is the fact
-        # the canvas cannot give back: which cells it *wrote* on this step.
+        # Without a mask token (DiffusionGemma), the reported plane is acceptance and becomes
+        # `held`. With one, `held` follows from the canvas and the reported plane contains the
+        # writes.
         if row is not None and mask_id >= 0:
             arrays["wrote"] = row.copy()
 
-        # The EOS cut, applied to every plane alike so "was this scored" stays one fact.
+        # EOS cut, applied to all planes so that they agree on which cells are scored.
         content_len = answer_end(canvas[-1, b], end_ids, G) if len(canvas) else 0
         for name in arrays:
             arrays[name][:, content_len + 1:] = -1 if name == "argmax_id" else (
-                False if name == "held" else np.nan)
+                False if name in ("held", "wrote") else np.nan)
 
-        # Per-row T. A variable-length sampler runs the whole batch until its last row is
-        # done, so a row that finished early carries trailing steps it would never have
-        # run alone -- and they are not harmless: the canvas keeps growing underneath it,
-        # so those steps score its settled columns against context a solo run never had.
+        # Trim T per row. A batch runs until its last row is finished, so rows that finish
+        # earlier contain trailing steps that would not exist at batch size one. These steps
+        # score settled columns against a longer context and must be removed.
         #
-        # The scored set no longer marks them, now that a step keeps every column it had
-        # logits for. The canvas does. A masked sampler is done with a row once nothing
-        # inside the cut is a mask any more, and `held` is exactly that; the block it
-        # happened in still runs to its end, as it did when the window was doing this.
-        # Where there is no mask token the canvas never says "done" -- DiffusionGemma
-        # re-noises as readily as it keeps -- and it never batches either, so the scored
-        # set answers there as before.
-        # A sampler that rewrites what it wrote needs the tighter cut, because `held` says
-        # nothing about it: such a row is finished when its refinement budget runs out, and
-        # that can happen while it still wants to rewrite a slot. The write is refused, the
-        # planes record the want anyway, and `replay` -- which has only the want to go on --
-        # puts a token there the sampler never wrote. Alone the loop leaves the block the
-        # moment the row is done, so the refusal is never recorded; in a batch the row sits
-        # through its neighbours' steps and every refusal is.
+        # Masked samplers: a row is finished once no mask remains inside the cut, and it keeps
+        # all steps up to the end of that block.
         #
-        # results/llada21-repro caught one: column 122 wavering between two tokens, the
-        # last step wanting the other one at confidence 0.501 against a threshold of 0.500,
-        # refused because the row was frozen. One column of 128.
+        # Without a mask token (DiffusionGemma, batch size one): the last scored step.
         #
-        # So the canvas answers here too, and more plainly: the last step that changed this
-        # row is the last step that belongs to it.
+        # LLaDA2.1: a row can exhaust its refinement budget while the model still prefers a
+        # different token. The sampler rejects that write, but the planes of later steps
+        # recorded for other rows would show the preference (observed in results/llada21-repro:
+        # one column of 128, confidence 0.501 against a threshold of 0.500). The row therefore
+        # ends at the last step that changed its canvas.
         if getattr(params, "editing_threshold", None) is not None:
             changed = np.flatnonzero((canvas[1:, b] != canvas[:-1, b]).any(1))
-            # Step 0 wrote, whatever came after, so a row that never changed again keeps it.
+            # Step 0 always writes, so a row without later changes keeps one step.
             T = int(changed[-1]) + 2 if len(changed) else 1
         elif mask_id >= 0:
             done = np.flatnonzero(arrays["held"][:, :content_len + 1].all(1))
-            # A row that never settles everywhere -- no stop token and a canvas still
-            # holding blanks at the ceiling -- did run every step, so it keeps them all.
+            # A row without a stop token that still contains masks at the canvas limit used all
+            # steps and keeps them.
             T = _block_end_step(blocks, int(done[0])) if len(done) else len(blocks)
         else:
             live = np.flatnonzero(np.isfinite(arrays["entropy"]).any(1))
@@ -484,11 +413,8 @@ def record(be, steps_module, model, prompt_ids, meta, params, end_ids=(), attn=N
 
         arrays["content_len"] = content_len
         arrays["stop_ids"] = np.array(sorted(end_ids), dtype=np.int32)
-        # The block clock: how many columns each step had logits for, before the EOS cut
-        # takes the tail away. Recorded because it cannot be recovered afterwards -- the cut
-        # is what destroys it -- and `replay` needs it to tell a block in flight from one
-        # that closed. Written for every sampler: it costs T int32s against planes of T*P
-        # floats, and a sampler that ratchets simply never asks.
+        # Number of columns with logits per step. Recorded before the EOS cut, after which it
+        # can no longer be derived.
         arrays["coverage"] = np.array([len(w) for w in windows[:T]], dtype=np.int32)
         out.append(arrays)
 
@@ -496,7 +422,7 @@ def record(be, steps_module, model, prompt_ids, meta, params, end_ids=(), attn=N
 
 
 def _framework_versions():
-    """Whatever of mlx, mlx_lm and torch is installed. A CUDA box has no mlx at all."""
+    """Versions of the installed frameworks among mlx, mlx_lm and torch."""
     out = {}
     for name in ("mlx", "mlx_lm", "torch"):
         try:
@@ -529,11 +455,7 @@ def manifest(cfg, meta, params, key):
 
 
 def shard_spec(text):
-    """Parse `I/N` into a 1-based (index, count). Raises ValueError on anything else.
-
-    Lives here rather than in the CLI so a library caller gets the same validation, and
-    so `I/N` is spelled once.
-    """
+    """Parse `I/N` into a 1-based (index, count). Raises ValueError on anything else."""
     try:
         i, n = (int(part) for part in str(text).split("/", 1))
     except ValueError:
@@ -544,28 +466,23 @@ def shard_spec(text):
 
 
 def batch_grid(lengths, batch_size, shard=None):
-    """Prompt ids grouped into batches that need no padding. `shard` takes the Ith of N.
+    """Group prompt ids into batches that need no padding. `shard` selects the Ith of N slices.
 
-    `lengths` is `{prompt_id: prompt token length}`. Every batch holds exactly one length,
-    so `be.prompt_array` never pads and the attention mask it returns is always `None` --
-    which is what lets a sampler that cannot thread a padding mask batch at all, and what
-    keeps every other sampler on the same attention kernel a solo run uses.
+    `lengths` is `{prompt_id: prompt token length}`. Each batch contains a single length, so
+    `be.prompt_array` never pads and returns no attention mask. Samplers that cannot use a
+    padding mask can therefore be batched, and all others use the same attention kernel as at
+    batch size one.
 
-    A group of n is cut into `ceil(n / batch_size)` near-equal batches rather than greedily
-    into full ones plus a remainder: a group of 17 at batch 16 becomes 9+8, not 16+1. Both
-    cuts cost the same number of forward passes, but the greedy one manufactures solo runs
-    the data does not require. What is left after the even cut is the floor -- on the 5336
-    prompt pool, the 14 questions whose tokenised length nobody else shares.
+    A group of n prompts is split into `ceil(n / batch_size)` batches of nearly equal size: 17
+    prompts at batch size 16 become 9+8, not 16+1. The number of forward passes is the same, but
+    batches of size one occur only for lengths that a single prompt has.
 
-    `shard` strides the batch list, where it used to stride the prompt list. That is the
-    whole point: a stride over prompts scatters each length group across the N jobs and
-    leaves none of them enough same-length rows to fill a batch.
+    `shard` selects every Nth batch, not every Nth prompt. Striding over prompts would spread
+    each length group across the jobs and reduce the batch sizes.
 
-    Built from the whole prompt set, never from what is still missing. Two jobs that start
-    minutes apart see different work left over, so a grid built from the remainder would
-    differ between them and the shards would overlap or skip. The caller drops the rows it
-    has already recorded *after* the grid is cut, which shrinks a batch but cannot make it
-    ragged.
+    The grid must be built from the whole prompt set. Jobs started at different times see
+    different sets of missing prompts, and grids built from those would overlap or leave gaps.
+    The caller removes recorded rows afterwards, which keeps the lengths within a batch equal.
     """
     groups = {}
     for prompt_id, n in lengths.items():
@@ -589,17 +506,11 @@ def batch_grid(lengths, batch_size, shard=None):
 
 def plan(prompts_path, out_dir, *, model_id, sampler="diffusiongemma", sampling=None,
          take=None):
-    """What a run would do, without loading anything. Backs both `status` and the
-    refusal in `run`.
+    """Determine what a run would do, without loading a model. Used by `status` and `run`.
 
-    `take` is the first N prompts of the benchmark.
-
-    No `shard` here, deliberately. A shard is a slice of the *batch* grid now, and that
-    grid is cut from tokenised lengths -- which needs the tokenizer this function exists
-    not to load. So sharding lives in `run`, after the model is up, and the classification
-    below covers the whole prompt set: every shard of a run shares one directory and one
-    `manifest.json`, so "are these trajectories current" was never really a question about
-    a slice.
+    `take` selects the first N prompts of the benchmark. The classification covers the whole
+    prompt set and ignores shards: all shards share one directory and one manifest, and the
+    batch grid they slice requires the tokenizer.
     """
     mod = adapter(sampler)
     params = mod.SamplingParams(**(sampling or {}))
@@ -610,7 +521,7 @@ def plan(prompts_path, out_dir, *, model_id, sampler="diffusiongemma", sampling=
 
 
 def describe(stale, seconds):
-    """Why the stale ones are stale, and what redoing them costs."""
+    """Summarise why trajectories are stale and estimate the time to re-record them."""
     reasons = Counter(reason for _, reason in stale)
     lines = [f"  {n:4d}  {reason}" for reason, n in reasons.most_common()]
     if seconds:
@@ -623,14 +534,12 @@ def run(prompts_path, out_dir, *, model_id, sampler="diffusiongemma", sampling=N
         take=None, redo=None, device=None, batch_size=1, shard=None):
     """Generate and record one trajectory per prompt.
 
-    Resumable: a prompt already recorded under this schema and these decoding flags is
-    skipped. Anything recorded under different ones is *stale*, and the run refuses
-    rather than silently mixing two vintages in one directory -- pass redo="stale" to
-    re-record those, or redo="all" to re-record everything.
+    Runs are resumable: prompts already recorded under this schema and these decoding
+    parameters are skipped. Trajectories recorded under different ones are stale, and the run
+    stops unless redo="stale" (re-record these) or redo="all" (re-record everything) is given.
 
-    `shard` is `(I, N)`: record the Ith of N disjoint slices of the batch grid, so N jobs
-    can fill one run directory in parallel. A slice of the grid and not of the prompts --
-    see `batch_grid`, which is where the two orders differ and why it matters.
+    `shard` is `(I, N)` and selects one of N disjoint slices of the batch grid, so that N jobs
+    can fill one run directory in parallel (see `batch_grid`).
     """
     params, key, prompts, current, stale, missing, seconds = plan(
         prompts_path, out_dir, model_id=model_id, sampler=sampler, sampling=sampling,
@@ -638,9 +547,8 @@ def run(prompts_path, out_dir, *, model_id, sampler="diffusiongemma", sampling=N
     )
     mod = adapter(sampler)
 
-    # Positive declaration, so a sampler added later refuses by default rather than
-    # silently claiming a capability nobody checked. Here rather than in the CLI, so a
-    # library caller is told too, and before any weights are loaded.
+    # Batching must be declared by the adapter. Checked here, before loading weights, so that
+    # it also applies to library callers.
     if batch_size > 1 and not getattr(mod, "BATCHED", False):
         raise ValueError(
             f"{sampler} cannot record more than one prompt at a time; --batch-size must "
@@ -678,36 +586,24 @@ def run(prompts_path, out_dir, *, model_id, sampler="diffusiongemma", sampling=N
     print(f"loaded {meta.model_id} in {time.perf_counter() - t0:.1f}s "
           f"({be.mem_gb():.2f} GB)", flush=True)
 
-    # `take` belongs here as much as the decoding flags do: without it the
-    # manifest names a 29k-item pool and cannot say which of it this run covers.
-    # `batch_size` sits here and deliberately not in `decoding_key`: it is an execution
-    # knob, not decoding policy, so changing it must not mark a directory of trajectories
-    # stale. It is recorded because `seconds` is amortised over it and is otherwise not
-    # interpretable after the fact.
-    # `shards` is the count, deliberately not which one. Every shard of a run then writes
-    # a byte-identical manifest, so N jobs sharing a directory cannot leave it describing
-    # whichever of them happened to finish last. Which shard produced a given trajectory
-    # is a property of the job, not of the run, and nothing downstream asks.
+    # `take` is recorded because it determines which prompts the run covers. `batch_size` is an
+    # execution parameter and not part of `decoding_key`; it is recorded because `seconds` is
+    # averaged over the batch. `shards` is the number of shards only, so that all jobs of a run
+    # write the same manifest.
     cfg = {
         "prompts": str(prompts_path), "take": take,
         "sampler": sampler, "sampling": vars(params), "batch_size": batch_size,
         "shards": shard[1] if shard else None,
     }
-    # The manifest describes trajectories that all share this key, which the refusal
-    # above is what guarantees -- otherwise it would describe only some of the files.
+    # The check for stale trajectories above ensures that all files share this decoding key.
     (out_dir / "manifest.json").write_text(json.dumps(manifest(cfg, meta, params, key), indent=2))
 
-    # Tokenised once, up front, so the batches can be formed by length -- and the whole
-    # prompt set is tokenised, not just what is left to do. The grid has to be a function
-    # of the data alone: two shards that start minutes apart see different work remaining,
-    # and a grid cut from the remainder would differ between them, so the same prompt could
-    # land in two jobs or in none. Cut from `prompts`, the grid is the same list in every
-    # job, and each one keeps the batches its shard names.
+    # Tokenise the whole prompt set, not only the missing prompts, so that every shard computes
+    # the same batch grid (see `batch_grid`).
     chats = {row["id"]: _chat_ids(tokenizer, row["prompt"]) for row in prompts}
     by_id = {row["id"]: row for row in prompts}
 
-    # Dropping the rows already recorded shrinks a batch; it cannot make it ragged, because
-    # every row in it had the same length to begin with.
+    # Removing recorded rows keeps the lengths within a batch equal.
     grid = [[by_id[i] for i in b if i in todo_ids]
             for b in batch_grid({i: len(c) for i, c in chats.items()}, batch_size, shard)]
     grid = [b for b in grid if b]
@@ -716,11 +612,9 @@ def run(prompts_path, out_dir, *, model_id, sampler="diffusiongemma", sampling=N
     where = f"shard {shard[0]}/{shard[1]}: " if shard else ""
     print(f"{where}{queued} prompts in {len(grid)} batches", flush=True)
 
-    # Padding must not be spelled with the mask token. `held_plane` reads a mask as "still
-    # being decided", and a masked sampler's eligibility test can span the whole sequence, so a
-    # mask-id pad would be a live candidate for revealing. Nothing pads any more -- the
-    # grid sees to that -- but the pad id still reaches `prompt_array`, and a batch that
-    # somehow arrived ragged must not fail quietly.
+    # The pad token must differ from the mask token: `held_plane` interprets a mask as an
+    # undecided slot, and a masked sampler could reveal a padded one. The grid avoids padding,
+    # but `prompt_array` still receives the pad id.
     pad_id = getattr(tokenizer, "pad_token_id", None)
     if pad_id is None:
         pad_id = sorted(end_ids)[0]
@@ -741,9 +635,7 @@ def run(prompts_path, out_dir, *, model_id, sampler="diffusiongemma", sampling=N
 
         rows, canvas = record(be, mod, model, prompt_ids, meta, params,
                               end_ids=end_ids, attn=attn)
-        # Wall clock per row, not per batch: `describe` prices a re-record as
-        # `median(seconds) * len(stale)`, and the batch's own clock would inflate that by
-        # the batch size. Amortised, it stays comparable to a batch-one run's throughput.
+        # Time per row, not per batch: `describe` multiplies the median by the number of rows.
         elapsed = (time.perf_counter() - t0) / len(batch)
 
         for row, arrays, y in zip(batch, rows, canvas[-1]):
@@ -751,9 +643,9 @@ def run(prompts_path, out_dir, *, model_id, sampler="diffusiongemma", sampling=N
             chat = chats[row["id"]]
             dest = traj_dir / f"{slug(row['id'])}.npz"
 
-            # Where the answer stops. A fixed-canvas sampler pads past this with its stop
-            # token; a variable-length one simply never generates those slots, so they stay
-            # masked. Either way the answer itself must be complete.
+            # A fixed-canvas sampler fills the slots after the answer with its stop token; a
+            # variable-length sampler leaves them masked. The answer itself must contain no
+            # mask.
             content_len = arrays["content_len"]
             assert not (y[:content_len] == meta.mask_id).any(), (
                 f"{row['id']}: mask token inside the answer. None of the stop tokens "
@@ -769,8 +661,8 @@ def run(prompts_path, out_dir, *, model_id, sampler="diffusiongemma", sampling=N
                 prompt_id=row["id"],
                 prompt=row["prompt"],
                 answer=answer,
-                # No labels here. They are stage-2 state, they change under adjudication,
-                # and a trajectory costs GPU-minutes: features.run joins them by id instead.
+                # Labels are joined by id in `features.run`, so that label changes do not
+                # require new generations.
                 extra="",
                 model_id=meta.model_id,
                 mask_id=int(meta.mask_id),
@@ -778,16 +670,14 @@ def run(prompts_path, out_dir, *, model_id, sampler="diffusiongemma", sampling=N
                 decoding_key=key,
                 seconds=elapsed,
             )
-            # The canvas is no longer stored, so this is the one place its derivation from
-            # `held` and `argmax_id` is ever checked against the real thing. Silent if it
-            # drifts.
+            # The canvas is not stored, so its derivation from the planes is verified here.
             derived = posterior.replay(
                 tensor, getattr(params, "editing_threshold", None)
             )[1][:content_len]
             if not np.array_equal(derived, y[:content_len]):
                 raise Disagreement(row["id"], derived, y, content_len,
                                    arrays, out_dir, tensor)
-            tensor.save(dest)   # checks its own invariants, then renames into place
+            tensor.save(dest)   # verifies the invariants and writes atomically
 
             print(f"[{done}/{queued}] {row['id']}: {elapsed:.1f}s  "
                   f"{be.mem_gb():.2f} GB  {dest.stat().st_size / 1e6:.2f} MB  "

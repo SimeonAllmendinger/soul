@@ -1,14 +1,12 @@
-"""`python -m src.inference` - generate trajectories, then extract signals from them.
+"""`python -m src.inference`: record trajectories and extract signals from them.
 
-Two subcommands, split by whether they need the model's weights resident:
+The two main subcommands differ in whether they need the model weights:
 
     record    load the dLLM, generate, store the posterior tensor                 (minutes/prompt)
     signals   turn stored trajectories into scalar signals              (seconds/run)
 
-Splitting them is what makes a new signal cheap: `signals` re-runs over trajectories
-already on disk, so generation is never repeated.
-
-`status` prices a record run without loading a model.
+`signals` operates on stored trajectories, so adding a signal does not require generation.
+`status` reports what a record run would do, without loading a model.
 """
 
 from __future__ import annotations
@@ -38,9 +36,8 @@ def _parser() -> argparse.ArgumentParser:
     rec.add_argument("--sampler", default="diffusiongemma", choices=sorted(record.SAMPLERS))
     rec.add_argument("--device", help="torch backends only: cuda, mps or cpu. "
                                       "Default picks the best available.")
-    # Not a decoding flag, so deliberately not routed through _sampling(): it must not
-    # reach SamplingParams and therefore cannot enter decoding_key. Tuning it does not
-    # make a directory of trajectories stale.
+    # An execution parameter, not a decoding parameter. It bypasses _sampling() and does not
+    # enter decoding_key, so changing it does not invalidate recorded trajectories.
     rec.add_argument("--batch-size", type=int, default=1, metavar="N",
                      help="record N prompts per forward pass; only some samplers can")
 
@@ -56,33 +53,27 @@ def _parser() -> argparse.ArgumentParser:
     st.add_argument("--model-id")
     st.add_argument("--sampler", default="diffusiongemma", choices=sorted(record.SAMPLERS))
 
-    # One count, not two: --take cuts the prompt set, so there is no pair of flags to
-    # combine and no way for one of them to win silently.
+    # --take is the only flag that restricts the prompt set.
     for q in (rec, st):
         q.add_argument("--take", type=int, metavar="N", help="stop after N prompts")
-        # A slice of the batch grid, so it lands after --take and after the batches are
-        # formed: `--take 5336 --shard 3/8` is every eighth *batch* of the first 5336
-        # prompts. Like --batch-size this is execution, not decoding policy, so it does
-        # not reach SamplingParams and cannot enter decoding_key.
+        # Applied to the batch grid, after --take: `--take 5336 --shard 3/8` selects every
+        # eighth batch of the first 5336 prompts. Like --batch-size it is an execution
+        # parameter and does not enter decoding_key.
         q.add_argument("--shard", type=record.shard_spec, metavar="I/N",
                        help="record the Ith of N disjoint slices, so N jobs can share "
                             "one run directory")
 
-    # Decoding policy. An independent variable, not a nuisance parameter, so every run
-    # records what it used in manifest.json. Each sampler declares its own knobs as
-    # dataclass fields and _sampling() passes on only the ones it actually has, so a flag
-    # meant for another sampler is ignored rather than raising.
+    # Decoding policy, recorded in manifest.json for every run. Each sampler declares its
+    # parameters as dataclass fields; _sampling() forwards only those, so flags that belong to
+    # another sampler are ignored.
     #   dgemma   : gen-length steps entropy-bound
     #   gemma4   : gen-length
     #   dream    : gen-length steps temperature top-p alg alg-temp
     #   nemotron : gen-length block-length threshold temperature
     #   llada21  : gen-length block-length threshold editing-threshold max-post-steps temperature
     #
-    # Every default here is None, and that is the point: the number a flag falls back to
-    # belongs to the sampler, not to argparse. DiffusionGemma wants a 256-slot canvas and
-    # LLaDA a 64-slot one, so a shared numeric default would silently overrule whichever
-    # sampler disagreed with it. Only a flag actually passed reaches SamplingParams --
-    # See _sampling.
+    # All defaults are None here because the sampler defines them. A shared numeric default
+    # would override samplers with a different canvas length.
     for q in (rec, st):
         q.add_argument("--gen-length", type=int,
                        help="P, the answer canvas; a ceiling for diffusiongemma and gemma4")
@@ -121,13 +112,10 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _sampling(args):
-    """Only the knobs this sampler declares, and only the ones actually passed.
+    """The sampling flags that this sampler declares and that were passed explicitly.
 
-    Two filters, for two different reasons. Samplers disagree on which parameters exist,
-    so passing every flag would raise a TypeError on the first mismatch. And a flag left
-    alone must not reach SamplingParams at all, or argparse's default would overwrite the
-    sampler's own -- which is how `--sampler diffusiongemma` used to record a 64-slot
-    canvas while its dataclass, its docs and its cost table all said 256.
+    Undeclared parameters would raise a TypeError in SamplingParams. Flags left at None are
+    dropped so that the sampler's own defaults apply.
     """
     fields = {f.name for f in dataclasses.fields(record.adapter(args.sampler).SamplingParams)}
     have = {
@@ -147,14 +135,13 @@ def _sampling(args):
 
 
 def _model_id(args):
-    """Each adapter names its own default, so `--sampler X` cannot silently load Y's
-    weights. Resolved after parsing rather than at import, which also keeps the CLI
-    importable where a given framework is not installed."""
+    """The given model id, or the adapter's default. Resolved after parsing, so the CLI can be
+    imported without the adapter's framework installed."""
     return args.model_id or record.adapter(args.sampler).DEFAULT_MODEL_ID
 
 
 def _prompts(args):
-    """Where the questions come from; overridable with --prompts."""
+    """Path of the prompt file."""
     return args.prompts or DEFAULT_PROMPTS
 
 
@@ -180,12 +167,9 @@ def main(argv=None) -> int:
         except record.MissingPrompts as exc:
             print(exc, file=sys.stderr)
             return 2
-        # The resolved sampling parameters, not the flags: the defaults live in each
-        # sampler now, so this is the only place they are visible without loading one.
-        # The whole directory, whatever `--shard` says. A shard is a slice of the batch
-        # grid, which is cut from tokenised lengths -- so `status`, which loads no model,
-        # cannot say which prompts a given shard would take. What it can say is what the
-        # directory holds, and that is the same answer for every job sharing it.
+        # Print the resolved sampling parameters, including the sampler's defaults.
+        # The counts cover the whole directory regardless of `--shard`: shards are slices of
+        # the batch grid, which requires tokenised lengths and hence the tokenizer.
         print(f"{out_dir}  decoding {key}"
               + (f"  ({args.shard[1]} shards)" if args.shard else ""))
         print("  " + "  ".join(f"{k}={v}" for k, v in vars(params).items()))
@@ -210,8 +194,7 @@ def main(argv=None) -> int:
                 redo=args.redo,
                 batch_size=args.batch_size,
             )
-        # ValueError alongside them: `run` raises it for a batch size the chosen sampler
-        # cannot honour, which is a flag mistake like the others and not a bug to traceback.
+        # `run` raises ValueError for a batch size the sampler does not support.
         except (record.StaleTrajectories, record.MissingPrompts, ValueError) as exc:
             print(exc, file=sys.stderr)
             return 2

@@ -1,7 +1,6 @@
-"""MLX backend. Apple silicon only, and the one LLaDA has always used.
+"""MLX backend (Apple silicon only).
 
-The module name shadows nothing: Python 3 resolves `import mlx.core` absolutely, so it
-reaches the real package rather than this file.
+`import mlx.core` is absolute and resolves to the installed package, not to this module.
 """
 
 import mlx.core as mx
@@ -13,17 +12,15 @@ def prepare(model):
 
 
 def mem_gb():
-    """Peak allocation, which MLX does track."""
+    """Peak allocation in GB."""
     get = getattr(mx, "get_peak_memory", None) or mx.metal.get_peak_memory
     return get() / 1e9
 
 
 def prompt_array(chats, device=None, pad_id=0):
-    """[B, L] left-padded token ids, and the attention mask, or None when nothing padded.
+    """[B, L] left-padded token ids, and the attention mask, or None without padding.
 
-    The torch backend documents why left and why the mask is None at batch one; this is the
-    same contract. LLaDA's MLX model takes no mask at all, so in practice it only ever sees
-    the unpadded case.
+    Same contract as the torch backend, which documents the padding side and the None mask.
     """
     width = max(len(c) for c in chats)
     ids = mx.array([[pad_id] * (width - len(c)) + list(c) for c in chats])
@@ -33,11 +30,11 @@ def prompt_array(chats, device=None, pad_id=0):
 
 
 def reduce_step(logits, P):
-    """One step's logits -> the four planes posterior needs, stacked, as an mx.array.
+    """Reduce one step's logits to the four stored planes, stacked as an mx.array.
 
-    [4, B, G] float32, in `PosteriorTensor.PLANES` order. All four are full-vocabulary reductions and
-    must happen here: none can be rebuilt afterwards from anything the format keeps.
-    `argmax_id` rides in the float32 stack, exact for any id below 2**24.
+    [4, B, G] float32, in `PosteriorTensor.PLANES` order. All four are full-vocabulary
+    reductions and cannot be recomputed from the stored format. `argmax_id` is stored as
+    float32, which is exact for ids below 2**24.
     """
     g = logits[:, P:]
     assert g.shape[-1] < 2 ** 24, (
@@ -53,14 +50,11 @@ def reduce_step(logits, P):
 
 
 def to_host(steps):
-    """A trajectory's worth of per-step arrays -> one numpy array, evaluated once.
+    """Convert a trajectory's per-step arrays to one numpy array.
 
-    MLX is lazy, so the per-step arrays are unevaluated graphs until here; one `mx.eval`
-    over the stack is what makes the whole trajectory a single realisation instead of one
-    per step.
-
-    Narrow steps are padded on the right, as in the torch backend and for the same reason:
-    a growing canvas yields short logits early on and those columns are never read back.
+    MLX evaluates lazily, so a single `mx.eval` over the stack realises the whole trajectory.
+    Narrow steps are padded on the right, as in the torch backend; the padded columns are
+    never read.
     """
     w = max(s.shape[-1] for s in steps)
     if any(s.shape[-1] != w for s in steps):
@@ -73,8 +67,6 @@ def to_host(steps):
 def gen_state(x, P):
     """The canvas without the prompt, [B, G] int32.
 
-    No copy needed on this side: MLX arrays are immutable, so the slice cannot alias a
-    canvas the sampler later rewrites. The torch backend has to clone for exactly that
-    reason -- see the note there.
+    MLX arrays are immutable, so no copy is needed; the torch backend must clone.
     """
     return x[:, P:].astype(mx.int32)

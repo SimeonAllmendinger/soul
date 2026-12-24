@@ -1,18 +1,11 @@
-"""Build the `[C, tau, position]` arrays and line them up with the stage-4 frame.
+"""Build the `[C, tau, position]` arrays and align them with the signal table.
 
-Stage 4's classifier already feeds a trajectory to a model -- `FEATURE_SETS["signals +
-curves"]` carries `catalog.CURVES` at 21 points each. But those curves are
-`catalog.curve`: `position_curves` **averaged over positions**. The P axis is gone by the
-time a model sees them, so "uncertainty concentrated at the head of the answer" and
-"uncertainty spread evenly" arrive identical.
+The curves in `FEATURE_SETS["signals + curves"]` are averaged over positions; the arrays built
+here retain the position axis. Tasks, length strata and metrics come from
+`src/signals/classify.py`.
 
-That collapse is the one thing the probe undoes. Everything else -- the tasks, the length
-strata, the metric, the leave-one-source-out -- is `src/signals/classify.py`'s and is used
-from there rather than rebuilt, so a CNN row and a gradient-boosting row in the same table
-mean the same thing.
-
-Reading 5336 compressed trajectories takes a couple of minutes, so arrays are cached beside
-the run and keyed on the settings that would change them.
+Reading a full run takes several minutes, so the arrays are cached next to the run. The cache
+key contains all settings that affect them.
 """
 
 from __future__ import annotations
@@ -29,19 +22,19 @@ CACHE_VERSION = 3
 
 
 def _cache_path(run_dir: Path, pos: int, n: int) -> Path:
-    # `n`, the trajectory count, because a run grows: without it a cache built from the
-    # first shards would be served for the whole run.
+    # `n` is the number of trajectories, so that a cache built from an incomplete run is not
+    # reused after the run has grown.
     key = f"v{CACHE_VERSION}-c{catalog.CATALOG_VERSION}-g{catalog.GRID}-p{pos}-n{n}"
     return run_dir / f"probe_arrays.{key}.npz"
 
 
 def arrays(run_dir, *, pos: int = tensors.POS, limit: int | None = None,
            cache: bool = True, progress: bool = True):
-    """`(ids, X)` for every trajectory in the run that has a shape.
+    """`(ids, X)` for every trajectory in the run that has a temporal shape.
 
-    A trajectory where no column's window spans two steps has no shape and is left out
-    rather than padded -- zeros would enter a batch as a confident, low-entropy reading,
-    which is a claim the run never made. The count of those is printed.
+    Trajectories in which no column's window spans two steps are omitted, and their number is
+    printed. They are not padded with zeros, because zero represents a confident, low-entropy
+    prediction on these channels.
     """
     run_dir = Path(run_dir)
     paths = trajectory_paths(run_dir)
@@ -57,8 +50,7 @@ def arrays(run_dir, *, pos: int = tensors.POS, limit: int | None = None,
     run = pipeline.manifest(run_dir) if (run_dir / "manifest.json").exists() else None
     ids, out, dropped = [], [], 0
     for i, path in enumerate(paths[:limit]):
-        # A file that does not load is not a trajectory without a shape, and is not counted
-        # as one: a schema mismatch would otherwise empty the whole run into `dropped`.
+        # Loading errors, e.g. a schema mismatch, are raised and not counted as `dropped`.
         tensor = PosteriorTensor.load(path)
         arr = tensors.to_array(tensor, pos=pos, run=run)
         if arr is None:
@@ -77,10 +69,10 @@ def arrays(run_dir, *, pos: int = tensors.POS, limit: int | None = None,
 
 
 def align(df, ids: np.ndarray, X: np.ndarray):
-    """`(sub, Xa)`: the frame's rows that have an array, and those arrays in its row order.
+    """`(sub, Xa)`: the rows of the frame that have an array, and the arrays in that order.
 
-    `df` is `classify.feature_frame(...)`. Alignment is by `id`, never by position: the
-    array build drops shapeless trajectories, so the two orders agree only by accident.
+    `df` is `classify.feature_frame(...)`. Rows are matched by `id`, because `arrays` omits
+    trajectories without a shape and the orders can differ.
     """
     where = {pid: i for i, pid in enumerate(ids)}
     take = np.array([where.get(pid, -1) for pid in df["id"]])

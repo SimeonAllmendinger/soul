@@ -1,12 +1,9 @@
-"""Can the labels be predicted from the signals -- and from more than answer length?
+"""Predict the source labels from the signals, controlling for answer length.
 
-Everything src/results needs, kept out of it so the parts that can leak are
-tested once:
-
-    feature_frame     the signal table + the normalized-time curves as one wide frame
-    TASKS             which rows, which target: each source of uncertainty against
-                      CONTROL, and the five-way task over all of them
-    testability       per task, which corpora hold enough of every class to test it in
+    feature_frame     the signal table and the normalized-time curves as one wide frame
+    TASKS             row selection and target: each source of uncertainty against CONTROL,
+                      and the five-way task over all of them
+    testability       per task, the corpora that contain enough items of every class
     FEATURE_SETS      length only | signals | signals + curves | the last at matched length
     StratumPercentile a transformer: each feature -> a randomized percentile within its
                       length stratum, fitted on the training fold only
@@ -14,36 +11,30 @@ tested once:
                       as a Pipeline
     cross_validate_task, leave_one_source_out, group_importance
 
-**The metric is within-stratum AUC.** Answer length separates the sources on its own:
-pooled, length alone scores AUC 0.57-0.87 across the tasks here. So every
-evaluation also reports `auc_within`, the one-vs-rest AUC counting only pairs of items in
-the same length stratum (`stats.length_strata`). Length alone scores ~0.5 on it, and so
-does anything a model learned *about* length -- which is what makes it the number to read.
+**Metric.** Answer length alone separates the sources, with a pooled AUC of 0.57-0.87 across
+the tasks. Every evaluation therefore reports `auc_within`, the one-vs-rest AUC over pairs of
+items in the same length stratum (`stats.length_strata`). A classifier that uses only length
+scores about 0.5 on it.
 
-A stricter variant, `auc_within_source`, counts only pairs from the same corpus *and* the
-same length stratum. Cross-validation folds mix corpora, so a model can score within length
-strata by recognising a corpus whose items are all one class; within one source there is no
-corpus left to recognise. Its strata are thin, which biases small-sample estimates below 0.5,
-so read it against the length-only row, not against 0.5.
+`auc_within_source` counts only pairs from the same corpus and the same length stratum.
+Cross-validation folds mix corpora, so a model can score within length strata by recognising a
+corpus whose items all belong to one class; restricting pairs to one corpus excludes this.
+These strata are small, which biases estimates below 0.5 in small samples. The metric should
+therefore be compared with the length-only baseline and not with 0.5.
 
-That had to be the metric rather than a feature transform alone. Replacing features by
-their within-stratum percentile (`StratumPercentile`, the "matched length" set) removes
-length from each feature's marginal, and still two leaks got through on the real run:
-tied values gave each stratum a fingerprint (fixed by randomizing ties, see the class),
-and 24 signals jointly still let trees recognise the stratum -- pooled AUC 0.68, within-
-stratum 0.59. Within-stratum AUC is immune to both, because inside a stratum there is no
-stratum left to recognise. The matched set is kept as the construction-level control.
+Transforming the features does not suffice as a control. Replacing features by their
+within-stratum percentile (`StratumPercentile`, the "matched length" set) removes length from
+each marginal, but two leaks remained on recorded data. Tied values identified the stratum,
+which randomizing ties resolves (see the class). In addition, tree models could recognise the
+stratum from the signals jointly (pooled AUC 0.68 against 0.59 within strata). Within-stratum
+AUC is affected by neither. The matched set is retained as an additional control.
 
-**The three models.** Logistic regression is the linear, interpretable baseline: if the
-signature is a shift in a few signals, it finds it. Histogram gradient boosting captures
-thresholds and interactions (a late collapse *and* a concentrated position profile) and
-handles the few undefined signals natively. A random forest reaches the same interactions
-by averaging deep, decorrelated trees instead of adding shallow ones in sequence, so it
-overfits weak effects differently -- the check that a boosting result is not a boosting
-artifact. It too takes the undefined signals as they are. A prior-predicting dummy anchors
-chance.
-Nothing is tuned: with ~5k items and weak effects, a tuning loop would mostly fit noise,
-and the question is whether there is signal, not how much can be squeezed out.
+**Models.** Logistic regression is the linear, interpretable baseline. Histogram gradient
+boosting captures thresholds and interactions and handles undefined signals natively. A random
+forest captures interactions by averaging decorrelated trees, which tests whether a result is
+specific to boosting; it also accepts undefined signals. A dummy classifier that predicts the
+class prior defines chance level. Hyperparameters are not tuned, since the aim is to test for
+the presence of a signal and not to maximise performance.
 """
 
 from __future__ import annotations
@@ -69,13 +60,13 @@ from . import catalog, stats
 STRATUM = "len_stratum"
 LENGTH = ["log_len", "cut"]
 
-#: The sources of uncertainty a prompt can carry (paper, Table 1). RARITY is a score
-#: rather than a label and so is not one of them.
+#: The sources of uncertainty a prompt can have (paper, Table 1). RARITY is a score, not a
+#: label, and is therefore not included.
 SOURCES = ("TASK", "CONTEXT", "ALEATORIC", "UNRESOLVED")
 
-#: The classes of the five-way task: the four sources and the prompts carrying none. The
-#: dataset's `profile` column assigns each prompt to exactly one of them, and the 116
-#: prompts carrying a rarer combination of labels are MIXED and take part in no task.
+#: The classes of the five-way task: the four sources and the prompts without any. The
+#: dataset's `profile` column assigns each prompt to exactly one class. The 116 prompts with
+#: a rarer combination of labels are MIXED and excluded from all tasks.
 LABELS = ("CONTROL", *SOURCES)
 PROFILE = "profile"
 
@@ -87,10 +78,10 @@ def curve_columns(name: str) -> list[str]:
 
 
 def feature_frame(signal_set) -> pd.DataFrame:
-    """The merged table with the curves spread into columns, plus length and strata.
+    """The merged table with the curves as columns, plus length and strata.
 
-    The entropy curve is divided by its own start, H(tau)/H(0): its level is already
-    `ent_start`, and the shape is what the curve adds. `held` and `nll` stay absolute.
+    The entropy curve is normalized by its initial value, H(tau)/H(0), because `ent_start`
+    already contains the level. `held` and `nll` are not normalized.
     """
     df = signal_set.table.copy()
     ent = signal_set.curves["entropy"]
@@ -109,8 +100,8 @@ def feature_frame(signal_set) -> pd.DataFrame:
 
 
 def signal_columns(df: pd.DataFrame) -> list[str]:
-    """Catalog signals that are defined and vary in this run. `ent_end` duplicates
-    `final_entropy` whenever the model has no mask token, so it goes where they agree."""
+    """Catalog signals that are defined and vary in this run. `ent_end` is dropped where it
+    equals `final_entropy`, which is the case for models without a mask token."""
     cols = [n for n in catalog.SIGNAL_NAMES if df[n].notna().any() and df[n].nunique() > 1]
     if "ent_end" in cols and np.allclose(df["ent_end"], df["final_entropy"], equal_nan=True):
         cols.remove("ent_end")
@@ -139,7 +130,7 @@ class Task:
 
 
 def _vs_control(source: str) -> Task:
-    """One source against the prompts carrying none, which is the paper's "one vs Control"."""
+    """One source against the prompts without any source ("one vs Control" in the paper)."""
     return Task(f"{source} vs CONTROL", f"is this prompt {source}, or does it carry no source?",
                 lambda d: d[PROFILE].isin([source, "CONTROL"]),
                 lambda d: d[PROFILE], (source, "CONTROL"))
@@ -151,16 +142,16 @@ TASKS: dict[str, Task] = {t.name: t for t in (
     *(_vs_control(source) for source in SOURCES),
 )}
 
-#: Report order: the five-way task first, then one source at a time.
+#: Report order: the five-way task, then the individual sources.
 TASK_NAMES = tuple(TASKS)
 
 
 def testability(df: pd.DataFrame, task: Task, min_per_class: int = 30) -> dict:
-    """Which corpora hold at least `min_per_class` of every class of `task`.
+    """Corpora with at least `min_per_class` items of every class of `task`.
 
-    Two or more: the task can be tested within a corpus, and leave-one-source-out has
-    something to hold out. One: every positive comes from that corpus, so a classifier
-    cannot be told apart from a detector of the corpus with this data. None: not even that.
+    With two or more, the task can be tested within a corpus and by leave-one-source-out. With
+    one or none, a classifier of the source cannot be distinguished from a classifier of the
+    corpus.
     """
     sub, y = task.data(df)
     counts = pd.crosstab(sub["corpus"], y)
@@ -177,14 +168,14 @@ def testability(df: pd.DataFrame, task: Task, min_per_class: int = 30) -> dict:
 @dataclass(frozen=True)
 class FeatureSet:
     name: str
-    matched: bool                       # percentile within length stratum first
+    matched: bool                       # transform to percentiles within length strata
     columns: Callable[[pd.DataFrame], list[str]]
 
 
 def _defined_curves(df):
-    """The curve points this run defines. An autoregressive model has no window with a
-    shape, so every curve column is null there, and gradient boosting cannot bin a column
-    with no values (logistic regression's imputer drops it silently)."""
+    """The curve columns defined in this run. For autoregressive models all curve columns are
+    null, which gradient boosting cannot bin (the imputer of the logistic regression drops
+    such columns)."""
     return [c for n in catalog.CURVES for c in curve_columns(n) if df[c].notna().any()]
 
 
@@ -198,27 +189,24 @@ FEATURE_SETS: dict[str, FeatureSet] = {f.name: f for f in (
 
 
 def design(df: pd.DataFrame, feature_set: FeatureSet) -> pd.DataFrame:
-    """The X a model sees: the feature columns, with the stratum in front when matched."""
+    """The model input: the feature columns, preceded by the stratum for matched sets."""
     cols = feature_set.columns(df)
     return df[([STRATUM] if feature_set.matched else []) + cols]
 
 
 class StratumPercentile(TransformerMixin, BaseEstimator):
-    """Each feature -> a randomized percentile among *training* rows of the same stratum.
+    """Map each feature to a randomized percentile among training rows of the same stratum.
 
-    Expects a DataFrame whose column `stratum` names the stratum; that column is dropped
-    from the output. A stratum unseen in training falls back to all training rows. NaN
-    stays NaN, so a signal undefined for an item is still undefined after the transform.
+    Expects a DataFrame whose column `stratum` contains the stratum; the column is dropped from
+    the output. For strata not seen in training, all training rows are used. NaN is preserved.
 
-    **Why randomized.** A plain mid-percentile is (rank + ties/2) / n, and both n and the
-    tie pattern belong to the stratum: on the real run 98% of the distinct values of
-    transformed answer length occurred in one stratum only. A tree reads the stratum off
-    the exact value, the stratum is length, and length alone then scored AUC 0.67 on a
-    task where it carries none within strata (0.49). So a value tied with k training
-    values -- or falling between two -- is placed uniformly at random inside its rank
-    interval: (lo + U * (hi - lo + 1)) / (n + 1), U ~ Uniform(0, 1). Every stratum then
-    maps to the same continuous Uniform(0, 1), and there is no fingerprint left to read.
-    The draw is seeded, so a fitted pipeline transforms the same rows the same way.
+    **Randomization.** A mid-percentile, (rank + ties/2) / n, depends on the size and the tie
+    pattern of the stratum. On recorded data, 98% of the distinct values of transformed answer
+    length occurred in only one stratum, so a tree could infer the stratum, and hence length,
+    from the exact value. Length alone then scored a pooled AUC of 0.67 on a task where its
+    within-stratum AUC is 0.49. Each value is therefore placed uniformly at random within its
+    rank interval: (lo + U * (hi - lo + 1)) / (n + 1), U ~ Uniform(0, 1). All strata then follow
+    the same Uniform(0, 1) distribution. The draw is seeded and thus reproducible.
     """
 
     def __init__(self, stratum: str = STRATUM, seed: int = 0):
@@ -281,9 +269,9 @@ def make_model(kind: str, matched: bool, seed: int = 0):
             l2_regularization=1.0, class_weight="balanced", early_stopping=False,
             random_state=seed))
     if kind == "random forest":
-        # Leaves of at least 20 items keep a fully grown tree from memorising single prompts;
-        # "sqrt" features per split is the decorrelation that makes the average worth taking.
-        # One thread: the entry points below already run one fit per process.
+        # A minimum of 20 items per leaf prevents trees from memorising single prompts, and
+        # "sqrt" features per split decorrelates them. One thread, since the functions below
+        # already run one fit per process.
         return make_pipeline(*front, RandomForestClassifier(
             n_estimators=300, max_features="sqrt", min_samples_leaf=20,
             class_weight="balanced_subsample", n_jobs=1, random_state=seed))
@@ -292,24 +280,22 @@ def make_model(kind: str, matched: bool, seed: int = 0):
 
 # --- evaluation ---------------------------------------------------------------
 #
-# Gradient boosting's OpenMP pool oversubscribes badly on a laptop's mixed cores: 5k rows
-# took 30 s a fold with most of it in the kernel, and 4 s on one thread. Every entry point
-# below runs its fits on one thread.
+# All fits run on one thread. The OpenMP pool of gradient boosting oversubscribes CPUs with
+# mixed core types: 5k rows took 30 s per fold with the default and 4 s on one thread.
 
 
 def scores(y_true, proba, classes, strata) -> dict:
-    """Three numbers per evaluation, over rows aligned with `proba` (classes order):
+    """Evaluation metrics for rows aligned with `proba` (columns in the order of `classes`):
 
-    auc_within   one-vs-rest ROC AUC counting only pairs in the same length stratum,
-                 macro over classes -- the headline: what the model knows beyond length
-    auc          the same over all pairs, length included
+    auc_within   one-vs-rest ROC AUC over pairs in the same length stratum, macro-averaged
+                 over classes
+    auc          the same over all pairs, including differences in length
     balanced_accuracy, f1_macro   of the argmax prediction
     """
     y_true = np.asarray(y_true)
     pred = np.asarray(classes)[proba.argmax(1)]
-    # One-vs-rest macro by hand: sklearn's multiclass form wants `labels` sorted, and the
-    # grid-cell order is the design's, not the alphabet's. For two classes both
-    # one-vs-rest AUCs are equal, so this is the plain AUC.
+    # Macro one-vs-rest AUC computed directly, because sklearn's multiclass version requires
+    # sorted labels. For two classes it equals the ordinary AUC.
     auc = [roc_auc_score(y_true == c, proba[:, j]) for j, c in enumerate(classes)]
     within = [stats.auroc_strata(proba[:, j], y_true == c, strata)[0]
               for j, c in enumerate(classes)]
@@ -329,8 +315,8 @@ def cross_validate_task(df, task: Task, feature_set: FeatureSet, kind: str,
                         folds: int = 5, seed: int = 0) -> dict:
     """Stratified k-fold on the task's rows.
 
-    Returns the fold-mean and fold-sd of every score, and the out-of-fold probabilities
-    (`oof`, rows aligned with `y`/`index`, columns in `task.classes` order) for plots.
+    Returns the mean and standard deviation of every score over folds, and the out-of-fold
+    probabilities (`oof`, rows aligned with `y`/`index`, columns in `task.classes` order).
     """
     sub, y = task.data(df)
     X = design(sub, feature_set)
@@ -344,10 +330,9 @@ def cross_validate_task(df, task: Task, feature_set: FeatureSet, kind: str,
             oof[test] = _proba(model, X.iloc[test], task.classes)
             per_fold.append(scores(y.iloc[test], oof[test], task.classes, strata[test]))
     f = pd.DataFrame(per_fold)
-    # Within source x length, over the pooled out-of-fold scores (per fold those strata are
-    # too thin). Stratified k-fold puts every corpus in every training fold, so a model can
-    # score within length strata by recognising the corpus -- simpleqa is all knowledge gap.
-    # Inside one source and one length stratum, the corpus is no longer there to recognise.
+    # Within corpus and length stratum, computed on the pooled out-of-fold scores because the
+    # strata are too small per fold. Every corpus occurs in every training fold, so a model
+    # could otherwise score within length strata by recognising the corpus.
     source_strata = sub["corpus"].astype(str).to_numpy() + "|" + strata.astype(str)
     within_source = np.nanmean([stats.auroc_strata(oof[:, j], y.to_numpy() == c, source_strata)[0]
                                 for j, c in enumerate(task.classes)])
@@ -359,12 +344,12 @@ def cross_validate_task(df, task: Task, feature_set: FeatureSet, kind: str,
 
 def leave_one_source_out(df, task: Task, feature_set: FeatureSet, kind: str,
                          min_per_class: int = 30, seed: int = 0) -> pd.DataFrame:
-    """Train on every other corpus, test on one: can the signature cross corpora?
+    """Train on all other corpora and test on one, to measure transfer across corpora.
 
-    Only corpora with at least `min_per_class` items of every class are tested. A corpus
-    missing a class entirely (SimpleQA carries no source at all) still trains the others.
-    Each row keeps its held-out predictions (`proba`, columns in `task.classes` order, with
-    `y`, `index` and `strata` row-aligned), so two classifiers can be compared item by item.
+    Only corpora with at least `min_per_class` items of every class are tested. The others
+    (e.g. SimpleQA, which contains no source) are used for training only. Each row contains the
+    held-out predictions (`proba`, columns in `task.classes` order, with row-aligned `y`,
+    `index` and `strata`), so that classifiers can be compared per item.
     """
     sub, y = task.data(df)
     X = design(sub, feature_set)
@@ -386,7 +371,7 @@ def leave_one_source_out(df, task: Task, feature_set: FeatureSet, kind: str,
 
 
 def feature_groups(columns) -> dict[str, list[str]]:
-    """Family of every column: the catalog families, one group per curve, and length."""
+    """Assign every column to a group: the catalog families, one per curve, and length."""
     family = {s.name: s.family for s in catalog.CATALOG}
     groups: dict[str, list[str]] = {}
     for c in columns:
@@ -404,12 +389,11 @@ def feature_groups(columns) -> dict[str, list[str]]:
 
 def group_importance(df, task: Task, feature_set: FeatureSet, kind: str,
                      folds: int = 5, repeats: int = 3, seed: int = 0) -> pd.DataFrame:
-    """Drop in held-out within-stratum AUC when one feature family is permuted.
+    """Decrease in held-out within-stratum AUC when one feature group is permuted.
 
-    The family's columns are shuffled jointly -- so correlated signals inside it cannot
-    cover for each other -- and only *within* each length stratum, so the permutation asks
-    "what does this family add at a given length" instead of also scrambling length.
-    Mean and sd over folds x repeats.
+    The columns of a group are permuted jointly, so that correlated signals within it cannot
+    compensate for each other, and only within length strata, so that the association with
+    length is preserved. Mean and standard deviation over folds x repeats.
     """
     sub, y = task.data(df)
     X = design(sub, feature_set)
@@ -442,8 +426,7 @@ def run_grid(df, tasks=None, feature_sets=None, models=MODELS, folds: int = 5,
              seed: int = 0, n_jobs: int = -1) -> list[dict]:
     """`cross_validate_task` for every (task, feature set, model), one process each.
 
-    The dummy runs once per task, on "length only": it ignores its features, so running
-    it per feature set would only repeat the same number.
+    The dummy ignores its features and therefore runs once per task, on "length only".
     """
     from joblib import Parallel, delayed
 

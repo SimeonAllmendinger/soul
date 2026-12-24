@@ -10,5 +10,5 @@ __pycache__/
 .venv/
 venv/
 
-# recorded trajectories and everything derived from them: gigabytes per model
-results/
+# recorded trajectories and derived files (several GB per model)
+/results/

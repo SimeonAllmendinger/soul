@@ -1,28 +1,25 @@
-"""Any causal LM, recorded as the autoregressive twin of a diffusion model.
+"""Generic adapter for causal LMs that serve as autoregressive baselines.
 
-Gemma 4's adapter already reads an autoregressive model as the degenerate masked sampler --
-one column per step, a ratchet, `mask_id = vocab_size` -- and none of that is Gemma's. What
-is Gemma's is how the checkpoint loads: a multimodal class and a nested text config. This
-module is that adapter with the load made generic, so a second or third AR baseline is a
-model id rather than another copy.
+The Gemma 4 adapter treats an autoregressive model as a degenerate masked sampler: one
+column per step, no revision of emitted tokens, `mask_id = vocab_size`. This module reuses
+that adapter and generalises model loading, so a further baseline requires only a model id.
 
-The twins are chosen by architecture, not by benchmark. Each diffusion model here was built
-from a causal LM, and its config matches that model's on width, depth, vocabulary and, for a
-mixture of experts, expert count:
+Baselines are matched by architecture. Each diffusion model was built from a causal LM whose
+config agrees in width, depth, vocabulary size and, for mixtures of experts, expert count:
 
     Dream-v0-Instruct-7B   <- Qwen/Qwen2.5-7B-Instruct      3584 wide, 28 layers, 152,064 vocab
     Nemotron-Diffusion-14B <- mistralai/Ministral-3-14B      5120 wide, 40 layers, 131,072 vocab
 
-Dream's authors state the initialisation. Nemotron's card names no base; its config and its
-remote code (`modeling_ministral.py`, `Ministral3Model`) are the evidence.
+Dream's authors state the initialisation. Nemotron's model card names no base model; the
+match is inferred from its config and remote code (`modeling_ministral.py`,
+`Ministral3Model`).
 
-LLaDA2.1-mini has one too, inclusionAI/Ling-mini-2.0 (2048 wide, 20 layers, 256 experts), and
-is left without it. Ling's remote code targets transformers 4.52; on 5.16 it builds and runs
-but its forward is degraded -- 4.2-4.7 nats per token on plain English, the same garbage with
-the KV cache on or off and under eager or sdpa attention -- so it cannot stand in as a twin.
+LLaDA2.1-mini corresponds to inclusionAI/Ling-mini-2.0 (2048 wide, 20 layers, 256 experts)
+but has no baseline here. Ling's remote code targets transformers 4.52. Under 5.16 it runs
+with a degraded forward pass (4.2-4.7 nats per token on plain English, independent of the KV
+cache and of eager or sdpa attention).
 
-`qwen25` and `ministral3` are thin packages over this one, so each keeps its own default model,
-run name and display name.
+`qwen25` and `ministral3` wrap this module and define their own default model.
 """
 
 import torch
@@ -39,10 +36,10 @@ from src.inference.gemma4.sampler import (  # noqa: F401  (re-exported: the adap
 def load(model_id: str, device=None):
     """(model, tokenizer, meta) for a causal LM, or the text path of a multimodal one.
 
-    Ministral 3 ships as `Mistral3ForConditionalGeneration`, a vision tower beside the LM, which
-    `AutoModelForCausalLM` does not map; it loads whole through the image-text auto class, as
-    Gemma 4 does through its own. The vocabulary is the model's, not the tokenizer's: Qwen2.5's embedding is padded past its tokenizer (152,064 against ~151,665),
-    and `mask_id` has to be an id no logit row can name, which only the logits' width decides.
+    Ministral 3 is distributed as `Mistral3ForConditionalGeneration`, which
+    `AutoModelForCausalLM` does not map, so it is loaded through the image-text auto class.
+    The vocabulary size is taken from the model: Qwen2.5 pads its embedding beyond the
+    tokenizer (152,064 against ~151,665), and `mask_id` must lie outside the logits' width.
     """
     from transformers import (AutoConfig, AutoModelForCausalLM, AutoModelForImageTextToText,
                               AutoTokenizer)

@@ -1,31 +1,29 @@
-"""The few statistics the separability question needs, in numpy alone.
+"""Statistics for the separability analysis, based on numpy and pandas.
 
     auroc          P(score of a positive > score of a negative), ties counted half
     auroc_delong   the same with DeLong's standard error and a normal 95% interval
-    length_strata  answer-length deciles, with canvas-cut answers as a stratum of their own
-    auroc_strata   AUROC compared only within strata (e.g. length deciles), then pooled
+    length_strata  answer-length deciles, with truncated answers as a separate stratum
+    auroc_strata   AUROC over pairs within strata (e.g. length deciles), then pooled
     bootstrap_weights, auroc_strata_boot   paired bootstrap distributions of `auroc_strata`
-    paired_p, holm, stars, format_p        the test between two of them, corrected and printed
-    within_ranks, rank_corr_strata         rank correlation inside strata, for a continuous
+    paired_p, holm, stars, format_p        the paired test, its correction and formatting
+    within_ranks, rank_corr_strata         rank correlation within strata, for a continuous
                                            target, with the same paired bootstrap
 
-Stratifying rather than residualizing, because the confound is not linear: answer length
-saturates at the canvas cap, and a misfit line can push a signal past zero and flip the
-sign of a comparison. A stratified comparison assumes nothing about the form, only compares
-like with like, and pays in the strata where one class has too few items.
+Length is controlled by stratification and not by residualization, because its effect is not
+linear: answer length saturates at the canvas limit, and a misspecified regression can reverse
+the sign of a comparison. Stratification assumes no functional form, at the cost of excluding
+strata in which one class has too few items.
 
-AUROC is the effect size here because it is rank-based -- invariant to any monotone
-rescaling of a signal, so `traj_nll` (log-likelihood) and `commit_nll` (surprise) are on
-one scale of separability -- and because 0.5 means "no signature" regardless of units.
-DeLong rather than a bootstrap for one AUROC: exact to O(n log n), and a table of 25
-signals times five tasks would otherwise be tens of thousands of re-rankings.
+AUROC serves as effect size. It is rank-based and hence invariant to monotone transformations,
+so signals in different units, e.g. `traj_nll` (log-likelihood) and `commit_nll` (surprise),
+are comparable, and 0.5 always corresponds to no separation. For single AUROCs, DeLong's
+variance is available in O(n log n) and avoids bootstrapping every signal and task.
 
-Comparing two *classifiers* is the exception. They are scored on the same prompts, but each
-within its own length strata (two models answer the same prompt at different lengths), so no
-closed-form paired variance applies. The bootstrap is Poisson: each draw gives every prompt a
-Poisson(1) weight, the same weight for every classifier, so each draw is paired by
-construction and each classifier keeps its own strata. A weight changes no ranking, so every
-draw is a weighted count over one sort per stratum rather than a re-ranking.
+Two classifiers are compared by a paired bootstrap. They are scored on the same prompts but in
+different length strata, since models answer the same prompt at different lengths, and no
+closed-form paired variance applies. Each draw assigns a Poisson(1) weight to every prompt,
+shared by all classifiers. Weights do not change the ranking, so each draw is a weighted count
+over one sort per stratum.
 """
 
 from __future__ import annotations
@@ -93,15 +91,15 @@ def residualize(y, X) -> np.ndarray:
     return out
 
 
-#: The stratum of answers the canvas cut off. Their length is a floor, not a length.
+#: Stratum of the answers truncated at the canvas limit, whose true length is unknown.
 CUT_STRATUM = 99
 
 
 def length_strata(content_len, cut, n: int = 10) -> np.ndarray:
-    """Deciles of the answers that finished, plus `CUT_STRATUM` for those that did not.
+    """Length deciles of finished answers, and `CUT_STRATUM` for truncated ones.
 
-    A cut answer's `content_len` is the canvas width, so ranking it with finished answers
-    would put hundreds of ties in the top decile and call them the same length.
+    The `content_len` of a truncated answer is the canvas width. Ranking it with finished
+    answers would add many ties to the top decile.
     """
     content_len = pd.Series(np.asarray(content_len, dtype=np.float64))
     cut = np.asarray(cut, dtype=bool)
@@ -111,12 +109,11 @@ def length_strata(content_len, cut, n: int = 10) -> np.ndarray:
 
 
 def auroc_strata(score, positive, strata) -> tuple[float, float, float]:
-    """(auc, lo, hi) with positives compared only against negatives in the same stratum.
+    """(auc, lo, hi) over pairs of positives and negatives in the same stratum.
 
-    The per-stratum AUROCs are pooled with weights n_pos * n_neg -- the number of pairs
-    each contributes -- so this is the AUROC over within-stratum pairs only. A stratum
-    missing either class contributes nothing. The interval combines the per-stratum DeLong
-    variances; strata with fewer than two of either class are dropped.
+    Per-stratum AUROCs are pooled with weights n_pos * n_neg, i.e. by the number of pairs. The
+    interval combines the per-stratum DeLong variances. Strata with fewer than two items of
+    either class are excluded.
     """
     score = np.asarray(score, dtype=np.float64)
     positive = np.asarray(positive, dtype=bool)
@@ -140,18 +137,17 @@ def auroc_strata(score, positive, strata) -> tuple[float, float, float]:
 
 
 def bootstrap_weights(n: int, n_boot: int = 1000, seed: int = 0) -> np.ndarray:
-    """[n_boot, n] Poisson(1) resampling weights, one row per bootstrap draw. Share one
-    matrix between everything that must be compared draw by draw."""
+    """[n_boot, n] Poisson(1) weights, one row per bootstrap draw. Paired comparisons must
+    share one matrix."""
     return np.random.default_rng(seed).poisson(1.0, size=(n_boot, n)).astype(np.float32)
 
 
 def auroc_strata_boot(score, positive, strata, weights) -> np.ndarray:
     """[n_boot] `auroc_strata` under each row of `weights` (`bootstrap_weights`).
 
-    The weighted AUROC counts every (positive, negative) pair inside a stratum with weight
-    w_pos * w_neg, ties half, and pools strata by their weighted pair count -- which is what
-    `auroc_strata` computes when every weight is 1. Strata `auroc_strata` drops (fewer than two
-    of either class) are dropped here too, so the two agree on what is being estimated.
+    Each (positive, negative) pair within a stratum has weight w_pos * w_neg, with ties counted
+    half, and strata are pooled by their weighted pair count. With unit weights this equals
+    `auroc_strata`. The same strata are excluded (fewer than two items of either class).
     """
     score = np.asarray(score, dtype=np.float64)
     positive = np.asarray(positive, dtype=bool)
@@ -166,7 +162,7 @@ def auroc_strata_boot(score, positive, strata, weights) -> np.ndarray:
         if positive[idx].sum() < 2 or (~positive[idx]).sum() < 2:
             continue
         idx = idx[np.argsort(score[idx], kind="mergesort")]
-        # One column per distinct score: the weight of the positives and negatives sharing it.
+        # One column per distinct score: total weight of the positives and negatives with it.
         _, start = np.unique(score[idx], return_index=True)
         pos = np.add.reduceat(weights[:, idx] * positive[idx], start, axis=1)
         neg = np.add.reduceat(weights[:, idx] * ~positive[idx], start, axis=1)
@@ -178,11 +174,11 @@ def auroc_strata_boot(score, positive, strata, weights) -> np.ndarray:
 
 
 def paired_p(a, b) -> float:
-    """Two-sided p-value for a != b from paired bootstrap draws, by the bootstrap standard
-    error of the difference and a normal reference.
+    """Two-sided p-value for a != b from paired bootstrap draws, using the bootstrap standard
+    error of the difference and a normal reference distribution.
 
-    Not the empirical tail share: with 1,000 draws that cannot go below 0.001, and after a
-    Holm correction over five tests every clear difference would read p = 0.005 alike.
+    The empirical tail probability has a resolution of only 0.001 with 1,000 draws, which is
+    too coarse after Holm correction.
     """
     d = np.asarray(a, dtype=np.float64) - np.asarray(b, dtype=np.float64)
     d = d[np.isfinite(d)]
@@ -207,16 +203,16 @@ def stars(p: float) -> str:
 
 
 def format_p(p: float) -> str:
-    """A bootstrap p-value to the precision it has: below 1e-4 the normal tail says nothing."""
+    """Format a bootstrap p-value; values below 1e-4 are reported as a bound."""
     return "p<0.0001" if p < 1e-4 else f"p={p:.2g}"
 
 
 def within_ranks(x, strata, min_n: int = 5) -> np.ndarray:
-    """Centred percentile rank inside each stratum: (rank - 1/2) / n - 1/2, ties averaged.
+    """Centred percentile rank within each stratum: (rank - 1/2) / n - 1/2, ties averaged.
 
-    Every stratum then has mean 0 and the same spread, so a correlation of two such ranks
-    compares items only against items of their own stratum. NaN where `x` is missing or the
-    stratum holds fewer than `min_n` values.
+    Every stratum has mean 0 and the same spread, so correlating two such ranks compares items
+    only within their stratum. NaN where `x` is missing or the stratum contains fewer than
+    `min_n` values.
     """
     x = pd.Series(np.asarray(x, dtype=np.float64))
     strata = pd.Series(np.asarray(strata)).astype(str)
@@ -231,15 +227,15 @@ def within_ranks(x, strata, min_n: int = 5) -> np.ndarray:
 
 
 def rank_corr_strata(pred, target, strata, weights=None, min_n: int = 5):
-    """Rank correlation of `pred` and `target` counting only within-stratum differences.
+    """Rank correlation of `pred` and `target` within strata.
 
-    Both sides become `within_ranks` over the items where both exist, and the correlation of
-    those centred ranks is taken: 0 means `pred` orders items inside a stratum no better than
-    chance, whatever it does across strata -- the continuous counterpart of `auroc_strata`.
-    With one stratum and no ties it is Spearman's rho.
+    Computed as the correlation of `within_ranks` over the items for which both are defined. It
+    is the continuous counterpart of `auroc_strata`: 0 means that `pred` does not order items
+    within a stratum, regardless of differences between strata. With one stratum and no ties it
+    equals Spearman's rho.
 
-    `weights` ([n_boot, n], `bootstrap_weights`) returns [n_boot] correlations with the ranks
-    held fixed and every sum reweighted, so two predictors on the same weights are paired.
+    If `weights` ([n_boot, n], `bootstrap_weights`) is given, [n_boot] weighted correlations
+    with fixed ranks are returned. Predictors evaluated with the same weights are paired.
     """
     pred = np.asarray(pred, dtype=np.float64)
     target = np.asarray(target, dtype=np.float64)

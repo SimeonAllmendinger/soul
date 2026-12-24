@@ -1,18 +1,13 @@
-"""Schema for what a finished run's signals look like on disk.
+"""Schema of the per-prompt signal file.
 
-One `SignalRow` per prompt, appended to `results/<run-id>/signals.jsonl` by
-`src.inference.features.run`. Strict envelope, open payload:
+`src.inference.features.run` writes one `SignalRow` per prompt to
+`results/<run-id>/signals.jsonl`. Identity and provenance are declared fields with
+`extra="forbid"`. `signals` is a plain dict, so adding a signal does not require a schema
+change.
 
-- everything identifying the row, and everything saying which trajectory produced it, is
-  a declared field with `extra="forbid"`, so the envelope cannot drift;
-- `signals` itself stays a plain dict, because the signal set is still a draft and pinning
-  the names here would mean a schema bump for every experiment.
-
-`SIGNAL_SCHEMA` is what makes that safe. It is stamped into every row, so a file always
-says which definition it was written under, exactly as `record_schema` does for a
-trajectory. Version 1 means: one row per prompt, signals reduced to a single scalar each
-over the answer positions. When the set settles, `signals` becomes a model of its own and
-this goes to 2; when the aggregation level changes, likewise.
+`SIGNAL_SCHEMA` is stored in every row. Version 1 denotes one row per prompt with each signal
+reduced to one scalar over the answer positions. It must be incremented if the aggregation
+level changes or if `signals` becomes a typed model.
 """
 
 from __future__ import annotations
@@ -26,13 +21,12 @@ SIGNAL_SCHEMA = 1
 
 
 class SignalRow(BaseModel):
-    """One prompt's uncertainty signals, next to the labels they will be scored against."""
+    """One prompt's uncertainty signals and benchmark labels."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     signal_schema: int = SIGNAL_SCHEMA
-    # Which trajectory vintage these numbers came off, and under which decoding flags.
-    # Without them a signals file cannot be traced back to what produced it.
+    # Record schema and decoding parameters of the underlying trajectory.
     record_schema: int
     decoding_key: str
 
@@ -41,27 +35,23 @@ class SignalRow(BaseModel):
     answer: str
     model_id: str
 
-    # Shape of the trajectory behind the row. T and P are properties of the run, not of
-    # the model, and content_len is why the signals are not means over the whole canvas.
+    # Dimensions of the trajectory. T and P are properties of the run; signals are computed over
+    # the answer up to `content_len`, not over the whole canvas.
     T: int
     P: int
     content_len: int
 
-    # The two payloads are nested rather than flattened into the row. Splatting them
-    # together is what forced the old collision check between a stage-2 field named like
-    # a signal and the signal itself; nesting makes that unrepresentable.
+    # Nested, so that label fields and signals with the same name cannot collide.
     labels: dict[str, Any] = Field(default_factory=dict)
     signals: dict[str, Optional[float]]
 
     @field_validator("signals", mode="before")
     @classmethod
     def _finite_or_null(cls, v: Any) -> Any:
-        """Non-finite goes to null, because otherwise the file is not JSON.
+        """Convert non-finite values to null.
 
-        `json.dumps(float("nan"))` emits a bare `NaN` and infinity emits `Infinity`.
-        Python reads both back, so the damage only shows up in whatever reads the file
-        next. A signal whose mask left nothing behind is genuinely absent, and null is how
-        the other stages already say so.
+        `json.dumps` writes NaN and infinity as `NaN` and `Infinity`, which are not valid JSON.
+        Null denotes a signal without valid cells.
         """
         if not isinstance(v, dict):
             return v

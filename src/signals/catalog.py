@@ -1,41 +1,36 @@
-"""One posterior tensor in, every signal out -- the scalars and the normalized-time curves.
+"""Compute all signals and normalized-time curves from one posterior tensor.
 
-Five families, all model-free and all read off the stored planes (the paper, Section 4
-§3.8 has the table):
+The signals are grouped into six families (see the paper, Section 4):
 
-    paper      the six scalars of `src.inference.features`, reused rather than re-derived
-    level      how uncertain, on average: Rényi-2 entropy and the Shannon-Rényi gap
-    final      the state each position ended in, read at `commit_step`
-    shape      the *temporal* signature: each position's entropy trajectory on its own
-               normalized time, averaged into one curve H(tau), then summarized
-    dynamics   argmax churn and sampler acceptance over normalized time
-    position   how the uncertainty is spread across the answer
+    paper      the signals of `src.inference.features` and the trajectory dissimilarity
+    level      average uncertainty: Rényi-2 entropy and the Shannon-Rényi gap
+    final      the state in which each position ended, read at `commit_step`
+    shape      temporal profile: each position's entropy trajectory on its own normalized time,
+               averaged into one curve H(tau) and then summarized
+    dynamics   argmax changes and sampler acceptance over normalized time
+    position   distribution of the uncertainty across the answer
 
-**Normalized time.** A column's window is the run of steps its block was in flight. tau = 0
-is the step the block opened, tau = 1 the step it froze. Each column is linearly resampled
-onto `TAU` (21 points), so a prompt decided in 4 steps and one decided in 80 share an axis.
-A column whose window is a single step has no shape and is left out of the shape family,
-never padded.
+**Normalized time.** The window of a column consists of the steps during which its block was
+denoised. tau = 0 is the step at which the block opened, tau = 1 the step at which it froze.
+Each column is linearly resampled onto `TAU` (21 points), so that prompts with different
+numbers of steps are comparable. Columns whose window is a single step are excluded from the
+shape family.
 
-Where the window comes from splits on `mask_id` (`windows`). DiffusionGemma computes only
-the canvas in flight, so its scored set is the window: first to last scored step, one
-canvas for most answers and two for the long ones. A masked sampler is read through its
-block schedule instead (`block_schedule`), named by the run's `manifest.json`: since record
-schema 11 most of them score far more than the block in flight on every step, so their
-scored set says nothing about where the block was.
+The window is determined in one of two ways, depending on `mask_id` (`windows`).
+DiffusionGemma computes only the current canvas, so a column's window extends from its first to
+its last scored step. Masked samplers mostly score more than the current block, so their window
+is derived from the block schedule in the run's `manifest.json` (`block_schedule`).
 
-Only what is read on tau is windowed. `paper`, `level`, `position`, `flip_rate` and
-`ent_rise_frac` average over `features.valid`, the scored cells: the window's own cells on
-DiffusionGemma and Nemotron, everything the forward passes covered on the rest -- the whole
-canvas for Dream, every block scored so far for LLaDA2.1.
+Only signals defined on tau use windows. `paper`, `level`, `position`, `flip_rate` and
+`ent_rise_frac` average over all scored cells (`features.valid`): the window for DiffusionGemma
+and Nemotron, the whole canvas for Dream, and all blocks opened so far for LLaDA2.1.
 
-`final` reads `commit_step`, which splits on `mask_id` exactly as `PosteriorTensor` does: the first
-held step for a masked model, the last scored step (the frozen canvas) for DiffusionGemma.
-So `final_entropy` is CommitEntropy on LLaDA2.1 and FinalEntropy on DiffusionGemma -- the
-same operator chain, a different event, documented rather than renamed per model.
+`final` reads `commit_step`, whose definition follows `PosteriorTensor`: the step at which a
+masked model settled a token, and the last scored step for DiffusionGemma. `final_entropy` thus
+corresponds to CommitEntropy for LLaDA2.1 and to FinalEntropy for DiffusionGemma.
 
-Undefined is `None`, never NaN and never 0: a trajectory whose argmax never flipped has
-no `late_flip_frac`, which is a different statement from all flips being early.
+Undefined signals are `None`, never NaN or 0. For example, `late_flip_frac` is undefined for a
+trajectory without flips.
 """
 
 from __future__ import annotations
@@ -48,21 +43,21 @@ import numpy as np
 from src.inference import features
 from src.inference.posterior import PosteriorTensor
 
-#: Bump when a definition changes; the pipeline's cache is keyed on it.
-#: 2: a masked sampler's window is its block schedule, not its scored set (record schema 11).
-#: DiffusionGemma's values do not change.
+#: Increment when a definition changes; the cache of `pipeline` depends on it.
+#: 2: the window of a masked sampler is its block schedule, not its scored set (record schema
+#: 11). DiffusionGemma's values are unchanged.
 CATALOG_VERSION = 2
 
-#: Autoregressive baselines. Recorded through the masked-sampler interface, one column per
-#: step, so each has the same schedule: every column a block of one.
+#: Autoregressive baselines, recorded through the masked-sampler interface with one column per
+#: step.
 AUTOREGRESSIVE = ("gemma4", "qwen25", "ministral3")
 
 #: The normalized-time grid every position is resampled onto.
 GRID = 21
 TAU = np.linspace(0.0, 1.0, GRID)
 
-#: Entropy has to rise by more than this (nats) between steps to count as a rise, so
-#: bf16 jitter on a converged position does not read as reconsideration.
+#: Minimum increase in entropy (nats) between steps that counts as a rise. Excludes bf16
+#: rounding noise on converged positions.
 RISE_EPS = 1e-3
 
 #: The curves stored per trajectory, each [GRID]: name -> the [T, P] plane it resamples.
@@ -74,7 +69,7 @@ class Signal:
     name: str
     family: str
     chain: str          # the operator chain, in the notation of the paper, Section 4
-    reads: str          # which direction means more uncertain
+    reads: str          # direction of higher uncertainty
 
 
 CATALOG: tuple[Signal, ...] = (
@@ -134,8 +129,8 @@ CATALOG: tuple[Signal, ...] = (
 SIGNAL_NAMES = tuple(s.name for s in CATALOG)
 FAMILIES = tuple(dict.fromkeys(s.family for s in CATALOG))
 
-#: Trajectory covariates written beside the signals. Not signals: `content_len` and `cut`
-#: are what a length confound would be regressed out on.
+#: Trajectory covariates stored with the signals. `content_len` and `cut` are used to control
+#: for answer length.
 COVARIATES = ("T", "P", "content_len", "cut", "n_canvases", "n_shape_positions")
 
 
@@ -143,29 +138,11 @@ COVARIATES = ("T", "P", "content_len", "cut", "n_canvases", "n_shape_positions")
 
 
 def block_schedule(tensor: PosteriorTensor, run: dict | None):
-    """([P] the block each column belongs to, [T] the block each step was denoising).
+    """([P] the block of each column, [T] the block denoised at each step).
 
-    Decoding policy, so it comes from `run`, the run's manifest.json, and each sampler needs
-    a different reading of it.
-
-    Nemotron's blocks are the answer's, since its prompt sits in the cache, and its steps are
-    read straight off the plane, which only ever holds the block in flight -- the commit
-    record would misplace a pass that committed nothing.
-
-    LLaDA2.1's blocks are the sequence's: the checkpoint reads `prompt_length //
-    block_length` off the absolute position, so the answer's first block is whatever part of
-    a block the prompt leaves over. Its close comes off coverage: it keeps scoring a block
-    after that block closes, so coverage grows one block at a time and the distinct widths
-    are the blocks in order. The commit record is the wrong instrument there twice over -- it
-    closes a block at its last write, and this sampler spends refinement passes on a block
-    that already holds no masks. `windows` checks the result against the trajectory either
-    way, so both of those surface as a refusal rather than as a plausible number on the
-    wrong axis.
-
-    Dream has no blocks at all: every step is a forward pass over the whole canvas, so the
-    answer is one block open for the whole trajectory. The autoregressive baselines (Gemma 4,
-    Qwen2.5, Ministral 3) decide one column per step, so every column is a block of one and
-    no column has a shape to resample.
+    The schedule is decoding policy and is derived from `run`, the run's manifest.json, in a
+    way specific to each sampler (see the comments below). `windows` verifies the result
+    against the trajectory.
     """
     if not run:
         raise ValueError(
@@ -175,57 +152,49 @@ def block_schedule(tensor: PosteriorTensor, run: dict | None):
     name, s = run["sampler"], run["sampling"]
     col, step = np.arange(tensor.P), np.arange(tensor.T)
     if name == "nemotron":
-        # Blocks of the answer, not of the sequence: the prompt sits in the cache. Which
-        # block a step denoised is read off the plane itself, because the plane is exactly
-        # that block -- the cached prefix yields no logits and the tail is not in the forward.
-        # The commit record cannot say it: a pass can clear no blank at all (0.9 threshold,
-        # nothing that confident), and closing on the last commit hands that pass to the
-        # next block, whose columns it never scored. results/nemotron-full-set, 16,224 rows
-        # at --batch-size 8, refused on exactly that; the 50-prompt check had not met one.
+        # Blocks are relative to the answer, since the prompt is in the cache. A step scores
+        # exactly the current block, so the block is read from the plane. The commit record is
+        # not reliable here: a pass can commit nothing (threshold 0.9) and would then be
+        # assigned to the next block, whose columns it did not score.
         block = col // s["block_length"]
         scored = tensor.scored()
         live = scored.any(1)
         return block, np.where(live, block[scored.argmax(1)], -1)
     if name == "llada21":
-        # Blocks of the sequence, not of the answer: this checkpoint reads
-        # `prompt_length // block_length` off the absolute position, so the answer starts
-        # wherever the prompt's tail leaves off inside its first block rather than on a
-        # boundary. Answer-relative blocks fit only when the prompt happens to be a whole
-        # number of them.
+        # Blocks are relative to the sequence: the checkpoint computes
+        # `prompt_length // block_length` from absolute positions, so the answer can start
+        # inside a block.
         B, prompt_len = s["block_length"], len(tensor.prompt_ids)
         block = (prompt_len + col) // B - prompt_len // B
-        # And the close comes off coverage, not off the commit record. This sampler keeps
-        # scoring a block after it closes, so coverage grows one block at a time and never
-        # shrinks, and the distinct widths are the blocks in order. The commit record would
-        # close a block at its last *write*, which is too early: up to `max_post_steps`
-        # refinement passes follow a block that already holds no masks, and they would be
-        # handed to the next block, whose columns are not scored yet.
+        # The current block is derived from coverage. The sampler continues to score closed
+        # blocks, so coverage grows by one block at a time and its distinct widths correspond
+        # to the blocks in order. The commit record would close a block at its last write and
+        # assign up to `max_post_steps` refinement passes to the next block.
         width = tensor.scored().sum(1)
         return block, np.searchsorted(np.unique(width), width)
     if name == "dream":
-        # No blocks: every step is a forward pass over the whole canvas, so the answer is
-        # one block open for the whole trajectory.
+        # No blocks: every step is a forward pass over the whole canvas, so the answer is a
+        # single block.
         return np.zeros(tensor.P, dtype=int), np.zeros(tensor.T, dtype=int)
     if name in AUTOREGRESSIVE:
-        # Autoregressive: every column is a block of one, open for the single step that
-        # decides it. Each window is that step, so no column has a shape to resample.
+        # Every column is its own block, open for the single step that decides it. No column
+        # has a temporal shape.
         return col, step
     raise ValueError(f"no block schedule is known for sampler {name!r}")
 
 
 def windows(tensor: PosteriorTensor, run: dict | None = None):
-    """(cols, first, last): the columns that have a window and, per column, the first and
-    last step of it. `first`/`last` are [P]; read them only at `cols`.
+    """(cols, first, last): the columns that have a window, and the first and last step of
+    each window. `first` and `last` are [P] and valid only at `cols`.
 
-    `run` is the run's manifest.json. DiffusionGemma needs none: it computes only the canvas
-    in flight, so a column's first to last scored step *is* its window. A masked sampler is
-    refused without one rather than guessed at -- its scored set would make every column's
-    window the whole trajectory, and every shape signal would still come out a plausible
-    number.
+    `run` is the run's manifest.json. DiffusionGemma does not need it, because it computes only
+    the current canvas and the scored steps of a column form its window. For masked samplers it
+    is required: their scored set would yield the whole trajectory as window, and the resulting
+    shape signals would be wrong without an error.
 
-    The schedule is checked against the trajectory, not trusted. Every cell inside a window
-    must be scored, and every column must have been decided inside its own window, since
-    only the block in flight may commit; a manifest from another run fails one or the other.
+    The schedule is verified against the trajectory: every cell inside a window must be scored,
+    and every column must have been decided inside its own window. A manifest from a different
+    run violates at least one of these conditions.
     """
     s = tensor.scored()
     if tensor.mask_id < 0:
@@ -258,10 +227,9 @@ def windows(tensor: PosteriorTensor, run: dict | None = None):
 def position_curves(tensor: PosteriorTensor, plane: np.ndarray, win=None):
     """Resample every column whose window spans at least two steps onto `TAU`.
 
-    Returns (cols, curves) with curves [len(cols), GRID], or (empty, None) when no column
-    has a shape. Columns sharing a window are interpolated together, and there are only
-    ever a handful of distinct windows -- one per block. `win` is `windows(tensor, run)`;
-    left out, it is computed here, which only a sampler without a mask token allows.
+    Returns (cols, curves) with curves [len(cols), GRID], or (empty, None) if there is no such
+    column. Columns with the same window are interpolated together. `win` is
+    `windows(tensor, run)`; it can be omitted only for samplers without a mask token.
     """
     cols, first, last = windows(tensor) if win is None else win
     cols = cols[(last[cols] - first[cols]) >= 1]
@@ -351,7 +319,7 @@ def _shape(tensor: PosteriorTensor, h: np.ndarray | None) -> dict:
     if h0 > 0:
         out["ent_drop_frac"] = span / h0
         out["ent_auc_norm"] = float(np.trapezoid(h / h0, TAU))
-    # A curve that did not come down has no half-time, chord or steepest drop.
+    # Half-time, convexity and steepest drop are undefined if the entropy did not decrease.
     if span > 1e-6:
         out["ent_half_time"] = crossing(h, h1 + 0.5 * span, falling=True)
         chord = h0 - span * TAU
@@ -373,9 +341,9 @@ def _dynamics(tensor: PosteriorTensor, held_curve: np.ndarray | None, win) -> di
     if len(cols):
         a, n = first[cols], last[cols] - first[cols]      # n = steps spanned, >= 1
         t = np.arange(tensor.T)[:, None]
-        # A flip at t compares t - 1 with t, so it is the window's only when both are in it.
-        # Where the scored set is the window that is already so; on a whole-canvas plane the
-        # step before a block opens holds the model's prior, and moving off it is not churn.
+        # A flip at t compares t - 1 with t, so both steps must lie inside the window. For
+        # samplers that score the whole canvas, the step before a block opens holds a
+        # prediction for a block not yet being decoded, and a change from it is not counted.
         inside = (t > a[None, :]) & (t <= last[cols][None, :])
         f = (np.nan_to_num(flips[:, cols]) > 0) & inside  # [T, k]
         tau = (t - a[None, :]) / n[None, :]               # [T, k], valid inside windows
@@ -388,8 +356,8 @@ def _dynamics(tensor: PosteriorTensor, held_curve: np.ndarray | None, win) -> di
         if total:
             out["late_flip_frac"] = float((f & (tau > 0.5)).sum() / total)
 
-        # Acceptance given back: held at t, not at t+1, while the column is still in
-        # flight. Zero under a ratchet; DiffusionGemma's real non-monotonicity otherwise.
+        # Withdrawn acceptance: held at t but not at t+1 while the column is in its window.
+        # Zero for samplers that never remask; can be positive for DiffusionGemma.
         hd = tensor.held[:, cols]
         out["unaccept_rate"] = float((hd[:-1] & ~hd[1:])[inside[1:]].mean())
 
@@ -413,26 +381,23 @@ def _position(tensor: PosteriorTensor) -> dict:
 
 
 def _dissimilarity(tensor: PosteriorTensor, win) -> dict:
-    """Vazhentsev et al.'s trajectory dissimilarity, with a lexical `D`.
+    """Trajectory dissimilarity of Vazhentsev et al. with a lexical distance `D`.
 
         u_AD      = (1/T) sum_t D(y~_t, y)
         u_AD^prog = (1/T) sum_t (t/T) D(y~_t, y)
 
-    where `y~_t` is the argmax decoding at step `t` and `y` the final answer. Their `D` is a
-    RoBERTa cross-encoder over the two decoded texts; ours is the share of scored positions whose
-    argmax differs from the token the column ended on. That is a *lexical* stand-in, and it is
-    the part a reader has to take on trust: on a fixed canvas the two agree on when a trajectory
-    changed its mind, and disagree whenever a rewording keeps the meaning. Both are aligned by
-    position, so no decoding and no second model is needed, and the signal costs one pass over a
-    plane we already store.
+    `y~_t` is the argmax decoding at step `t` and `y` the final answer. Vazhentsev et al. use a
+    RoBERTa cross-encoder over the decoded texts as `D`. Here `D` is the share of scored
+    positions whose argmax differs from the final token, which requires neither decoding nor a
+    second model. Unlike the original, it also counts changes in wording that preserve the
+    meaning.
 
-    A step contributes only its scored cells -- for a blocked sampler that is the block in
-    flight -- and a trajectory with no scored cell outside its final step has no trajectory to
-    read, so both come back None (every autoregressive run, by construction).
+    Each step contributes only its scored cells. If no window spans two steps, as for all
+    autoregressive models, both values are None.
     """
     cols, first, last = win
     if not len(cols) or not ((last[cols] - first[cols]) >= 1).any():
-        return {"dissim_avg": None, "dissim_prog": None}   # no window spans two steps: no trajectory
+        return {"dissim_avg": None, "dissim_prog": None}   # no window spans two steps
     scored = tensor.scored()
     final = tensor.final_ids
     steps, weights = [], []
@@ -462,10 +427,9 @@ def _clean(x):
 def compute(tensor: PosteriorTensor, run: dict | None = None) -> tuple[dict, dict]:
     """(signals, curves) for one trajectory.
 
-    `signals` holds every name in `SIGNAL_NAMES` plus the `COVARIATES`, each a float or
-    None. `curves` maps each of `CURVES` to a [GRID] array, or None where no column's
-    window spans two steps. `run` is the run's manifest.json, which a masked sampler
-    cannot do without (`windows`).
+    `signals` contains every name in `SIGNAL_NAMES` and `COVARIATES`; signals are floats or
+    None. `curves` maps each of `CURVES` to a [GRID] array, or None if no column's window spans
+    two steps. `run` is the run's manifest.json, which masked samplers require (`windows`).
     """
     win = windows(tensor, run)
     with np.errstate(divide="ignore"):

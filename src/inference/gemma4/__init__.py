@@ -1,4 +1,4 @@
-"""Gemma 4 adapter: DiffusionGemma's autoregressive counterpart, recorded by watching upstream
+"""Gemma 4 adapter: the autoregressive counterpart of DiffusionGemma, recorded from upstream
 generate()."""
 
 from .sampler import (
@@ -10,8 +10,8 @@ from .sampler import (
 )
 
 BACKEND = "torch"
-# Records more than one prompt per forward pass. generate() batches natively, and a ragged
-# batch needs only the padding mask `record.run` already builds.
+# Supports several prompts per forward pass; generate() batches natively and needs only the
+# padding mask from `record.run`.
 BATCHED = True
 
 __all__ = [

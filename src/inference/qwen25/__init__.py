@@ -1,4 +1,4 @@
-"""Qwen2.5-7B-Instruct: Dream-7B's autoregressive twin, through the generic AR adapter."""
+"""Qwen2.5-7B-Instruct: the autoregressive baseline for Dream-7B, using the generic AR adapter."""
 
 from src.inference.ar.sampler import Meta, SamplingParams, diffusion_steps
 from src.inference.ar.sampler import load as _load

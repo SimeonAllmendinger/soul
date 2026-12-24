@@ -1,39 +1,32 @@
-"""LLaDA2.1-mini: masked block diffusion that rewrites slots it has already written.
+"""LLaDA2.1-mini: masked block diffusion that can rewrite slots it has already written.
 
 `inclusionAI/LLaDA2.1-mini`, 16B MoE (~1.4B active), vocab 157,184, mask id 156895, torch,
-bf16. The algorithm is `modeling_llada2_moe.LLaDA2MoeModelLM.generate`, transcribed here
-over a batch dimension -- upstream indexes row 0 throughout (`x0[0]`, `mask_confidence[0]`,
-`editing_transfer_index[0]`) and so runs one prompt per forward pass. It is transcribed
-rather than wrapped because the recorder needs the per-step logits, which upstream's
-`generate` does not hand back.
+bf16. The algorithm is `modeling_llada2_moe.LLaDA2MoeModelLM.generate`, reimplemented over a
+batch dimension. Wrapping is not possible: upstream does not return the per-step logits and
+processes only row 0 (`x0[0]`, `mask_confidence[0]`, `editing_transfer_index[0]`).
 
-The loop is written over [B, L] but the adapter does **not** declare BATCHED, and the
-reason is the block alignment: this checkpoint aligns blocks to absolute positions, so
-`prompt_length // block_length` reads the exact prompt length and decides how much of the
-first block is prompt and how much is answer. Left-padding a batch to a common width moves
-that split, and the row decodes differently from the way it would alone -- a different
-answer, not a slower one, which is not what `--batch-size` is allowed to mean here. Rows
-whose prompts tokenize to lengths congruent modulo `block_length` could share a pass
-exactly; nothing arranges that today, so a ragged batch is refused rather than decoded.
+Batches must consist of prompts of equal length. The checkpoint aligns blocks to absolute
+positions, so `prompt_length // block_length` determines how the first block is divided
+between prompt and answer. Left padding would change this division and thereby the decoded
+answer. `record.batch_grid` forms batches of equal length, and `diffusion_steps` rejects all
+others.
 
-What makes this model worth recording: every other masked sampler here ratchets, and this
-one does not. On each pass it re-reads the whole block in flight and replaces a token it
-already wrote whenever its confidence in a *different* token clears `editing_threshold`.
-Nothing in the recorded planes changes for that -- `argmax_id` still holds what the model
-would have picked -- but which step a slot settled on is no longer its first held step, so
-reading the canvas back needs `posterior.replay`. See the paper, Section 4.1.
+Unlike the other masked samplers, this model revises its output. At each pass it re-evaluates
+the current block and replaces a written token if its confidence in a different token exceeds
+`editing_threshold`. `argmax_id` still holds the model's preferred token, but the step at
+which a slot settled is no longer its first held step. The adapter therefore records which
+cells were written; see `posterior.replay` and the paper, Section 4.1.
 
-Two departures from upstream's `generate`, both deliberate:
+Two deliberate differences from upstream's `generate`:
 
-  * `output_attentions=True` is dropped. Upstream asks for the attention weights on every
-    forward and never looks at them.
-  * `eos_early_stop` is not implemented (upstream defaults it off). A row that finishes
-    early keeps being denoised in later blocks, and `record` trims those steps off the row.
+  * `output_attentions=True` is omitted, because upstream does not use the attention weights.
+  * `eos_early_stop` is not implemented (off by default upstream). A row that finishes early
+    is denoised further in later blocks, and `record` trims those steps.
 
-Probabilities follow upstream exactly, softmaxed in the logits' own dtype rather than
-through `backends.torch.gather_prob`. float64 would be the better number, but the threshold
-comparisons here decide whether a token is rewritten, so matching upstream matters more
-than precision: the loop is held against the checkpoint's own implementation.
+Probabilities are computed as upstream does, with a softmax in the logits' dtype instead of
+the float64 softmax in `backends.torch.gather_prob`. They are compared with thresholds that
+decide whether a token is rewritten, so agreement with upstream takes precedence over
+precision.
 """
 
 from dataclasses import dataclass
@@ -53,7 +46,7 @@ NEG_INF = -float("inf")
 
 @dataclass
 class Meta:
-    """Model facts the recorder needs but should not have to introspect."""
+    """Model properties required by the recorder."""
 
     mask_id: int
     vocab_size: int
@@ -62,16 +55,15 @@ class Meta:
 
 @dataclass
 class SamplingParams:
-    """Upstream's defaults are the checkpoint's "quality mode", which is what is recorded.
+    """Upstream's defaults, which correspond to the checkpoint's "quality mode".
 
-    The threshold is a floor on confidence, so it runs the other way round from what
-    "speed mode" suggests: `editing_threshold = 0.0` rewrites a slot on *any* change of
-    argmax, and only a value above 1 -- which no probability reaches -- stops editing
-    altogether. The editing-off control is `--editing-threshold 1.1`, not 0.
+    `editing_threshold` is a lower bound on confidence: 0.0 rewrites a slot on any change of
+    the argmax, and a value above 1 disables editing. The control without editing is therefore
+    `--editing-threshold 1.1`.
 
-    No `steps`: the loop runs a block until it holds no masks and no edit fires, then
-    spends up to `max_post_steps` further passes on it, so `T` comes out of the run. The
-    `steps` argument upstream's `generate` accepts never reaches its loop.
+    There is no `steps` parameter. A block is processed until it contains no masks and no edit
+    fires, with at most `max_post_steps` further passes, so `T` is an outcome of the run.
+    Upstream's `generate` accepts `steps` but does not use it in its loop.
     """
 
     gen_length: int = 256
@@ -83,9 +75,9 @@ class SamplingParams:
 
 
 def load(model_id: str = DEFAULT_MODEL_ID, device=None):
-    """No shims. The checkpoint's remote code targets transformers 4.57.1 but builds on 5.x
-    as shipped -- it takes its masks through `transformers.masking_utils` and its rotary
-    through `rope_init_fn`, which are the two places a version skew would otherwise show.
+    """Load the checkpoint without modification. Its remote code targets transformers 4.57.1
+    but also runs on 5.x, since it obtains its masks through `transformers.masking_utils` and
+    its rotary embedding through `rope_init_fn`.
     """
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
@@ -104,12 +96,12 @@ def load(model_id: str = DEFAULT_MODEL_ID, device=None):
 
 
 def block_mask(num_blocks, block_length, device, dtype):
-    """Upstream's block-diagonal attention mask, built exactly as `generate` builds it.
+    """Upstream's block-causal attention mask, constructed as in `generate`.
 
-    Additive and 0/1 rather than 0/-inf, which is upstream's own choice; the model hands a
-    4D mask straight through to the attention (`create_bidirectional_mask` returns a
-    prepared 4D mask as-is), where it is added to the scores. Reproduced rather than
-    corrected, because the point of this adapter is to record what this checkpoint does.
+    The mask contains 0/1 and is added to the attention scores (`create_bidirectional_mask`
+    returns a prepared 4D mask unchanged), where 0/-inf would be conventional. This is
+    upstream's behaviour and is reproduced here so that the recorded output matches the
+    checkpoint's.
     """
     tri = torch.tril(torch.ones(num_blocks, num_blocks, device=device))
     return (
@@ -123,18 +115,14 @@ def block_mask(num_blocks, block_length, device, dtype):
 def _padding(attn, width, dtype):
     """(additive pad bias [B, 1, 1, width], position ids [B, width]) or (None, None).
 
-    ponytail: unreachable while the adapter does not declare BATCHED -- `record` passes no
-    `attn`, and a ragged batch is refused above. Kept because the batching decision is open
-    and this is the half of it that is already verified; delete it with `attn` and
-    `test_padding_is_invisible_to_the_model` if batching is ruled out for good.
+    Currently unused: `record` forms batches of equal length and passes no `attn`, and
+    `diffusion_steps` rejects batches with unequal lengths. Retained in case padded batches are
+    supported later.
 
-    The prompt is left-padded, so the pad sits at the low positions of every short row.
-    The block mask is additive, so the pad is excluded by adding the dtype's minimum at
-    those key positions rather than by multiplying a boolean through it.
-
-    Positions are `cumsum - 1`, giving each row the absolute positions it would have had
-    unpadded. Returning (None, None) when nothing was padded keeps an unpadded batch on
-    exactly upstream's arithmetic, mask for mask.
+    The prompt is left-padded. Since the block mask is additive, padded key positions are
+    excluded by adding the dtype's minimum. Position ids are `cumsum - 1`, which gives each row
+    the positions it would have without padding. (None, None) is returned if nothing was
+    padded, so that an unpadded batch follows upstream's arithmetic exactly.
     """
     if attn is None:
         return None, None
@@ -149,9 +137,9 @@ def _padding(attn, width, dtype):
 
 
 def _confidence(logits):
-    """(argmax, its probability), as upstream's sampler returns them at temperature 0.
+    """(argmax, its probability), as returned by upstream's sampler at temperature 0.
 
-    Softmaxed in the logits' own dtype, deliberately: see the module docstring.
+    The softmax uses the logits' dtype; see the module docstring.
     """
     token = logits.argmax(dim=-1)
     prob = F.softmax(logits, dim=-1).gather(-1, token.unsqueeze(-1)).squeeze(-1)
@@ -160,26 +148,22 @@ def _confidence(logits):
 
 @torch.no_grad()
 def diffusion_steps(model, prompt_ids, meta: Meta, params: SamplingParams, attn=None):
-    """Yield (step, block, logits, x, cols) after each denoising pass.
+    """Yield (step, block, logits, x, cols, wrote) after each denoising pass.
 
-    Blocks are aligned to absolute positions and the first generated one is the block the
-    prompt's tail sits in, so the answer does not start on a block boundary. Coverage grows
-    as blocks open -- a pass over block `n` scores everything up to the end of that block
-    and nothing beyond -- which is why this yields the scored `cols` of the step rather than
-    the whole canvas.
+    Blocks are aligned to absolute positions, and generation starts in the block containing
+    the end of the prompt, so the answer need not start at a block boundary. A pass over block
+    `n` scores all positions up to the end of that block, which `cols` lists.
 
-    `x` is yielded trimmed to the answer canvas the recorder expects, `[B, P + gen_length]`,
-    and after the transfer: `record.held_plane` reads the canvas as it stands at the end of
-    the step.
+    `x` is yielded after the transfer and trimmed to the answer canvas `[B, P + gen_length]`,
+    as `record.held_plane` expects. `wrote` marks the cells written in this pass.
     """
     if params.temperature != 0.0:
-        # The recorder asserts final_ids against the canvas, and final_ids reads argmaxes.
+        # `final_ids` is derived from argmaxes and is compared with the canvas.
         raise ValueError("temperature must be 0: a sampled token is not the step's argmax")
 
     if attn is not None and len(set(attn.sum(1).tolist())) > 1:
-        # Blocks are absolute here, so a row padded to a wider prompt starts its answer at a
-        # different offset inside its first block than it would alone. Refused rather than
-        # decoded: the trajectory would silently depend on who shared the batch.
+        # Blocks are absolute, so padding would shift the start of the answer within its first
+        # block, and the trajectory would depend on the other prompts in the batch.
         raise ValueError(
             "llada21 cannot decode a ragged batch: its block grid is absolute, so padding "
             "a prompt to a common width changes where the answer starts inside its first "
@@ -211,22 +195,21 @@ def diffusion_steps(model, prompt_ids, meta: Meta, params: SamplingParams, attn=
         if pad_bias is not None:
             attn_mask = attn_mask + pad_bias[:, :, :, :end]
 
-        # Positions of this block that belong to the prompt: never masked, never editable.
+        # Positions of this block that belong to the prompt are neither masked nor edited.
         frozen = (torch.arange(lo, end, device=device) < prompt_len).expand(batch, width)
 
-        # Everything the recorder keeps for this pass: the answer region up to this block's
-        # end. `cols` and the logits slice are the same window, which `record` relies on.
+        # The answer region up to the end of this block. `cols` and the logits slice must
+        # cover the same columns.
         kept = min(gen, end - prompt_len)
         cols = np.arange(kept)
 
         post = torch.zeros(batch, dtype=torch.long, device=device)
         done = torch.zeros(batch, dtype=torch.bool, device=device)
 
-        # Each pass reveals at least one blank -- the most confident one, unconditionally --
-        # unless the model chooses the mask token itself, which writes the block back
-        # exactly as it was. The loop is deterministic, so that is a hang and not a slow
-        # run. A trained model never does it; an untrained or broken one does it every
-        # pass. Bounded so it is a diagnosable error instead of an unbounded loop.
+        # Each pass reveals at least the most confident blank, unless the model predicts the
+        # mask token itself, which leaves the block unchanged. The loop is deterministic and
+        # would then not terminate. This can occur with an untrained or broken model, so the
+        # number of passes is bounded and exceeding it raises an error.
         budget = 2 * width + params.max_post_steps + 2
         spins = 0
 
@@ -241,8 +224,8 @@ def diffusion_steps(model, prompt_ids, meta: Meta, params: SamplingParams, attn=
             old = blk.clone()
             is_mask = blk == mask_id
 
-            # A row whose block holds no masks is spending its refinement budget; upstream
-            # counts before the pass and stops the block when the budget is gone.
+            # A row whose block contains no masks uses up its refinement budget. As upstream,
+            # the count is updated before the pass and the block stops once it is exceeded.
             post += (~is_mask.any(1)).long()
             done |= post > params.max_post_steps
             if bool(done.all()):
@@ -252,8 +235,8 @@ def diffusion_steps(model, prompt_ids, meta: Meta, params: SamplingParams, attn=
                            position_ids=pos_ids[:, :end]).logits
             x0, conf = _confidence(logits[:, lo:end, :])
 
-            # Reveal: every masked slot over the threshold, or -- if a row has none -- its
-            # single most confident one, so no row can stall.
+            # Reveal all masked slots above the threshold, or the most confident one if none
+            # exceeds it.
             masked_conf = torch.where(is_mask, conf, torch.full_like(conf, NEG_INF))
             reveal = (masked_conf > params.threshold) & is_mask
             stalled = ~reveal.any(1) & is_mask.any(1)
@@ -261,22 +244,20 @@ def diffusion_steps(model, prompt_ids, meta: Meta, params: SamplingParams, attn=
                 rows = torch.nonzero(stalled, as_tuple=True)[0]
                 reveal[rows, masked_conf[rows].argmax(1)] = True
 
-            # Edit: a slot already written, not part of the prompt, where the model now
-            # wants a different token and is sure enough to say so.
+            # Edit written answer slots where the model prefers a different token with
+            # confidence above `editing_threshold`.
             edit = ~is_mask & ~frozen & (conf > params.editing_threshold) & (x0 != old)
 
             transfer = (reveal | edit) & ~done.unsqueeze(1)
             blk[transfer] = x0[transfer]
 
-            # What this step wrote, over the same columns the logits cover. Handed to the
-            # recorder rather than left to be re-derived: the rule above turns on `conf`,
-            # softmaxed in the logits' own dtype, and the recorder stores that probability
-            # in float32 for the entropy's sake. Near `editing_threshold` the two fall on
-            # opposite sides, so a replay of the rule from the stored number contradicts
-            # the decision made here. See the module docstring.
+            # The cells written in this step, over the columns the logits cover. They are
+            # passed to the recorder because they cannot be derived from the stored planes: the
+            # rule above uses `conf` in the logits' dtype, whereas `max_prob` is stored in
+            # float32, and the two can fall on opposite sides of `editing_threshold`.
             wrote = torch.zeros((batch, kept), dtype=torch.bool, device=device)
-            # `blk` spans absolute lo..end; the prompt's tail occupies the first block, so
-            # only the part at or past `prompt_len` is an answer column at all.
+            # `blk` spans the absolute positions lo..end; only those at or past `prompt_len`
+            # are answer columns.
             first = max(lo, prompt_len)
             if first < prompt_len + kept:
                 wrote[:, first - prompt_len : min(end, prompt_len + kept) - prompt_len] = \
@@ -286,5 +267,5 @@ def diffusion_steps(model, prompt_ids, meta: Meta, params: SamplingParams, attn=
                 x[:, :prompt_len + gen], cols, wrote.cpu().numpy()
             step += 1
 
-            # Upstream's second exit: nothing left to reveal and nothing it wanted to edit.
+            # Upstream's second exit: no masks left and no edit performed.
             done |= ~is_mask.any(1) & ~edit.any(1)

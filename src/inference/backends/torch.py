@@ -1,14 +1,13 @@
-"""Torch backend, for CUDA, MPS and CPU.
+"""Torch backend for CUDA, MPS and CPU.
 
-The module name shadows nothing: Python 3 resolves `import torch` absolutely, so it
-reaches the real package rather than this file.
+`import torch` is absolute and resolves to the installed package, not to this module.
 """
 
 import torch
 
 
 def resolve_device(name=None):
-    """cuda, then mps, then cpu, unless the caller names one."""
+    """The named device if given; otherwise the first available of cuda, mps and cpu."""
     if name:
         return torch.device(name)
     if torch.cuda.is_available():
@@ -23,8 +22,8 @@ def prepare(model):
 
 
 def mem_gb():
-    """Peak allocation on CUDA. MPS exposes no peak counter, so that branch reports the
-    current allocation instead, which is why the name does not promise a peak."""
+    """Peak allocation on CUDA. MPS exposes no peak counter, so the current allocation is
+    returned there."""
     if torch.cuda.is_available():
         return torch.cuda.max_memory_allocated() / 1e9
     if torch.backends.mps.is_available():
@@ -33,17 +32,13 @@ def mem_gb():
 
 
 def prompt_array(chats, device=None, pad_id=0):
-    """[B, L] left-padded token ids, and the attention mask that goes with them, or None.
+    """[B, L] left-padded token ids and the matching attention mask, or None.
 
-    Left, not right. The generation region then begins at the same column in every row, so
-    `P` stays one number and every `[:, P:]` slice in the recorder keeps working unchanged.
-    Right-padding would put each row's answer at a different offset and turn every slice in
-    this stage into per-row index arithmetic.
+    With left padding the generated region starts at the same column in every row, so one `P`
+    and the slice `[:, P:]` apply to the whole batch.
 
-    The mask is `None` exactly when no row was padded -- which is always the case at batch
-    one. That is deliberate and not an optimisation: attention takes a different SDPA path
-    once a mask is passed, so handing it an all-ones mask would re-tile the matmuls and move
-    the last bits of every logit for no reason at all.
+    The mask is `None` if no row was padded. Passing an all-ones mask instead would select a
+    different SDPA kernel and change the last bits of the logits.
     """
     dev = resolve_device(device)
     width = max(len(c) for c in chats)
@@ -56,24 +51,21 @@ def prompt_array(chats, device=None, pad_id=0):
     return ids, attn
 
 
-# How many positions a full-vocabulary reduction may hold at once. At a 126k vocabulary a
-# float64 row is about 1 MB, so this caps one temporary near half a gigabyte however many
-# prompts share the step -- which is the whole point, since the unchunked version was the
-# first thing to run out of memory once a batch grew. A 256-slot canvas at batch 16 is
-# ~4600 rows, so it costs nine passes per step against the model's own several hundred
-# kernel launches.
-# ponytail: a fixed number, not a function of free VRAM. Lower it if a wider canvas OOMs.
+# Maximum number of positions per full-vocabulary reduction. At a 126k vocabulary a float64
+# row takes about 1 MB, so one temporary stays near 0.5 GB for any batch size. A 256-slot
+# canvas at batch 16 (~4600 rows) needs nine passes per step.
+# The value is fixed and does not adapt to free VRAM; lower it if a wider canvas runs out of
+# memory.
 CHUNK = 512
 
 
 def _rows(logits):
-    """`logits` flattened to [N, V], at most CHUNK rows at a time.
+    """Yield `logits` flattened to [N, V], at most CHUNK rows at a time.
 
-    The chunking runs along positions and never along the vocabulary. A vocabulary chunk
-    would force a two-pass max/log-sum-exp and change the order the sum accumulates in; a
-    row chunk runs the very same arithmetic on a slice, so each position's result is
-    bit-identical to the unchunked one. That distinction is load-bearing here: these
-    numbers decide which position a near-tie reveals.
+    Chunks run along positions, never along the vocabulary. Each row therefore undergoes the
+    same arithmetic as in the unchunked case and the results are bit-identical. Chunking the
+    vocabulary would change the summation order, which can alter near-ties that decide which
+    position is revealed.
     """
     flat = logits.reshape(-1, logits.shape[-1])
     for i in range(0, flat.shape[0], CHUNK):
@@ -82,21 +74,14 @@ def _rows(logits):
 
 @torch.no_grad()
 def reduce_step(logits, P):
-    """One step's logits -> the four planes posterior needs, stacked and still on the device.
+    """Reduce one step's logits to the four stored planes, stacked on the device.
 
-    [4, B, G] float32, in `PosteriorTensor.PLANES` order. All four are full-vocabulary reductions and
-    must happen here: none can be rebuilt afterwards from anything the format keeps.
-    float32 throughout, because a bf16 log-softmax loses enough precision to move the
-    entropy in the third decimal.
+    [4, B, G] float32, in `PosteriorTensor.PLANES` order. All four are full-vocabulary
+    reductions and cannot be recomputed from the stored format. A bf16 log-softmax would
+    change the entropy in the third decimal, hence float32.
 
-    Nothing crosses to the host. A step's planes are a few kilobytes but the copy is a
-    synchronisation point, and paying it four times a step stops the CPU queueing the next
-    step's kernels while the GPU is still working. `to_host` pays it once per trajectory
-    instead.
-
-    `argmax_id` rides in the float32 stack rather than travelling as its own integer
-    tensor, which is what lets all four share one transfer. Exact for any id below 2**24,
-    asserted rather than assumed.
+    The result stays on the device; `to_host` transfers it once per trajectory. `argmax_id`
+    is stored as float32, which is exact for ids below 2**24 (asserted).
     """
     g = logits[:, P:]
     B, G = g.shape[:2]
@@ -116,17 +101,14 @@ def reduce_step(logits, P):
 
 
 def to_host(steps):
-    """A trajectory's worth of per-step device tensors -> one numpy array, one transfer.
+    """Convert a trajectory's per-step device tensors to one numpy array in one transfer.
 
-    The whole point of the deferral: [T, 4, B, G] float32 for the planes and [T, B, G]
-    int32 for the canvas is about a megabyte for a 256-step trajectory, so holding it on
-    the device until the run is over costs nothing and saves ~1280 stalls.
+    [T, 4, B, G] float32 for the planes and [T, B, G] int32 for the canvas amount to about
+    one megabyte for 256 steps. Deferring the copy avoids ~1280 synchronisation points.
 
-    Steps may be narrower than the widest one. A variable-length sampler grows its canvas a
-    block at a time and only ever yields logits for the part that exists, so early steps
-    are short. They are padded on the right to make one stack possible; those columns are
-    never read, because `record.record` scatters only the positions the step named in
-    `cols` and those are always within the step's own width.
+    A variable-length sampler extends its canvas block by block, so early steps are narrower
+    than later ones. They are padded on the right. The padded columns are never read, because
+    `record.record` uses only the positions listed in `cols`.
     """
     w = max(s.shape[-1] for s in steps)
     if any(s.shape[-1] != w for s in steps):
@@ -136,13 +118,11 @@ def to_host(steps):
 
 @torch.no_grad()
 def gather_prob(logits, idx):
-    """P(idx) under softmax(logits), in float64, without materialising the distribution.
+    """P(idx) under softmax(logits) in float64, without materialising the distribution.
 
-    The reference LLaDA code builds the whole [B, L, V] float64 softmax and then reads one
-    entry per position out of it. At a 126k vocabulary that is 279 MB for a single row and
-    ~4.5 GB once sixteen prompts share a step, which OOMs an A100 long before the matmuls
-    need the room. Same dtype, same arithmetic, same near-tie behaviour -- one chunk of
-    positions at a time.
+    The LLaDA reference code computes the full [B, L, V] float64 softmax and reads one entry
+    per position. At a 126k vocabulary this takes 279 MB per row and ~4.5 GB at batch 16. This
+    function performs the same arithmetic in the same dtype on chunks of positions.
     """
     flat_idx = idx.reshape(-1, 1).long()
     out, i = [], 0
@@ -155,30 +135,27 @@ def gather_prob(logits, idx):
 
 
 def gen_state(x, P):
-    """The canvas without the prompt, [B, G] int32, still on the device.
+    """The canvas without the prompt, [B, G] int32, on the device.
 
-    The trailing `.clone()` is load-bearing, and more so now that the result is held until
-    the trajectory ends: `.to()` is a no-op on a canvas that is already int32, so without
-    it this hands back a view of a canvas every torch sampler goes on to mutate in place.
-    Every recorded step would end up holding the final canvas, silently.
+    The `.clone()` is required. `.to()` returns the input unchanged if the canvas is already
+    int32, and the torch samplers modify the canvas in place, so without the copy every
+    recorded step would alias the final canvas.
     """
     return x[:, P:].to(torch.int32).clone()
 
 
 def register_default_rope():
-    """Re-add the "default" rope entry the checkpoint's remote code expects.
+    """Register the "default" rope entry expected by the checkpoints' remote code.
 
-    transformers 4.53 carried a "default" key in ROPE_INIT_FUNCTIONS. 5.x dropped it and
-    computes the unscaled case inline, so the model raises KeyError('default') on
-    construction. This restores the same formula transformers still uses for that path
-    (modeling_rope_utils.py:183).
+    transformers 4.53 provided a "default" key in ROPE_INIT_FUNCTIONS. Version 5.x computes
+    the unscaled case inline, and construction fails with KeyError('default'). This function
+    restores the formula transformers uses for that case (modeling_rope_utils.py:183).
 
     The registry is process-global, and `PreTrainedModel._init_weights` prefers it over a
-    rotary's own `compute_default_rope_parameters`, so this entry recomputes `inv_freq` for
-    every "default" model loaded afterwards, not just this one. It therefore has to be the
-    general formula, `partial_rotary_factor` included: LLaDA2.1 rotates half its head, and
-    a full-width entry fails its build on a shape mismatch once Dream has loaded in the
-    same process.
+    rotary's own `compute_default_rope_parameters`. The entry thus affects every "default"
+    model loaded afterwards and must implement the general formula, including
+    `partial_rotary_factor`: LLaDA2.1 rotates half of each head, and a full-width entry would
+    cause a shape mismatch if Dream had been loaded in the same process.
     """
     from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS
 

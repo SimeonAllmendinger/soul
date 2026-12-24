@@ -1,4 +1,4 @@
-"""Generic autoregressive adapter: any causal LM, recorded the way Gemma 4 is."""
+"""Generic adapter for autoregressive causal LMs."""
 
 from .sampler import Meta, SamplingParams, diffusion_steps, load
 

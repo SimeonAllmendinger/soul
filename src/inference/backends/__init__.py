@@ -1,8 +1,7 @@
-"""Framework-specific halves of the recorder.
+"""Framework-specific parts of the recorder.
 
-`record.py` owns the loop, the resume logic and the file format. A backend owns only the
-tensor work that cannot be written once: turning a step's logits into the numpy arrays
-`posterior` consumes, and reporting memory use.
+`record.py` implements the loop, the resume logic and the file format. A backend converts a
+step's logits into the arrays `posterior` consumes and reports memory use.
 
 Each backend module provides:
 
@@ -13,18 +12,14 @@ Each backend module provides:
     gen_state(x, P)                -> [B, G] int32, the canvas without the prompt
     to_host(steps)                 -> [T, ...] numpy, one transfer for a whole trajectory
 
-`reduce_step` and `gen_state` stay in the framework's own array type, on whatever device
-the model is on. Nothing crosses to the host until `to_host`, which is the point: a step's
-planes are a few kilobytes, but each copy is a synchronisation point, and paying five of
-them per step stops the CPU queueing the next step's kernels while the GPU is still busy.
-A whole 256-step trajectory is about a megabyte, so holding it costs nothing.
+`reduce_step` and `gen_state` return arrays on the model's device. Only `to_host` copies to
+the host: every copy is a synchronisation point, and per-step copies would stall the GPU
+queue. A 256-step trajectory occupies about one megabyte on the device.
 
-`argmax_id` travels inside the float32 stack rather than as its own integer array, which is
-what lets the four planes share one transfer. Exact below a vocabulary of 2**24, which both
-backends assert rather than assume.
+`argmax_id` is stored in the float32 stack so that the four planes share one transfer. This
+is exact for vocabularies below 2**24, which both backends assert.
 
-An adapter names its backend with a module-level `BACKEND`; anything that does not say
-gets MLX, which is what LLaDA has always used.
+An adapter selects its backend with a module-level `BACKEND`; the default is MLX.
 """
 
 import importlib

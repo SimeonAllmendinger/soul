@@ -3,20 +3,20 @@
 Code and data for *Does the denoising trajectory reveal the source of uncertainty in
 diffusion language models?*
 
-A language model's uncertainty says how unreliable an answer may be, but not why. This
-repository holds the benchmark and the pipeline behind the paper's answer: a prompt set
-labelled with the source of its uncertainty, the machinery that records a diffusion
-language model's denoising trajectory, the signals read off that trajectory, and the
-classifiers and convolutional probe that try to recover the source from them.
+Uncertainty estimates indicate how unreliable a language model's answer may be, but not
+which source causes the uncertainty. This repository contains the SOUL benchmark, in which
+prompts are labelled with their source of uncertainty, and the code to record the denoising
+trajectory of diffusion language models, compute signals from it, and predict the source with
+classifiers and a convolutional probe.
 
 ```
 data/soul.jsonl     the benchmark: 16,224 prompts, one per line
-src/inference/      record trajectories, then reduce them to per-prompt signals
-src/signals/        the signal catalogue, the tasks, and the stratified evaluation
-src/probe/          the convolutional probe over the position x time trajectory
-src/results/        the paper's main table, from the runs on disk
-predictions/        every model's out-of-fold predictions, so results need no GPU
-scripts/            restore the prompt text a corpus does not let us redistribute
+src/inference/      recording of trajectories and reduction to per-prompt signals
+src/signals/        signal catalogue, tasks, and stratified evaluation
+src/probe/          convolutional probe over the position x time trajectory
+src/results/        the paper's main table, computed from recorded runs
+predictions/        out-of-fold predictions of all models; reproduces the results without a GPU
+scripts/            restores prompt text that cannot be redistributed
 ```
 
 ## The benchmark
@@ -28,23 +28,23 @@ Each line of `data/soul.jsonl` is one prompt:
 | `id` | stable identifier, prefixed by the corpus it came from |
 | `corpus` | `AmbigQA`, `CLAMBER`, `HaluEval`, `KUQ`, `PopQA`, `SimpleQA`, `WildChat`, or `authored` |
 | `authored_style` | for an authored prompt, the corpus whose style it imitates |
-| `prompt` | the text put to the model; `null` for CLAMBER, see *Licensing* |
-| `prompt_sha256` | hash of the prompt as labelled, so a restored prompt can be checked |
+| `prompt` | the prompt text; `null` for CLAMBER, see *Licensing* |
+| `prompt_sha256` | hash of the labelled prompt, used to verify restored prompts |
 | `prompt_license` | the licence of that prompt's text (see LICENSE-DATA.md) |
-| `gold_answers` | the corpus's own answers, where it ships any |
+| `gold_answers` | the corpus's reference answers, where available |
 | `TASK` | the prompt does not determine the task; resolved by naming it |
-| `CONTEXT` | a detail only the user can supply is missing; resolved by asking them |
-| `ALEATORIC` | several answers stay correct after every lookup and question |
-| `UNRESOLVED` | a true answer exists but nobody can observe it today |
+| `CONTEXT` | a detail that only the user can supply is missing; resolved by asking the user |
+| `ALEATORIC` | several answers remain correct after any lookup or clarification |
+| `UNRESOLVED` | a true answer exists but cannot be observed today |
 | `SET` | more than one materially different answer is correct as posed |
-| `CONTROL` | the prompt carries none of the four sources |
-| `profile` | the exclusive class used by the experiments (see below) |
-| `RARITY` | the model-agnostic rarity score, higher being rarer; `null` where no span scored |
+| `CONTROL` | the prompt has none of the four sources |
+| `profile` | the exclusive class used in the experiments (see below) |
+| `RARITY` | model-agnostic rarity score, higher values are rarer; `null` if no span was scored |
 
-The four sources are not exclusive: 73 prompts carry two. `profile` is the exclusive
-class the experiments are defined on. It is `CONTROL` for an unlabelled prompt, the source
-itself for the usual combinations, and `MIXED` for the 116 prompts carrying a rarer
-combination, which take part in no task.
+The four sources are not mutually exclusive: 73 prompts have two. The experiments use the
+exclusive class `profile`. It is `CONTROL` for prompts without a source, the source itself for
+the common label combinations, and `MIXED` for the 116 prompts with a rarer combination, which
+are excluded from all tasks.
 
 | profile | prompts |
 |---|---|
@@ -56,16 +56,17 @@ combination, which take part in no task.
 | `MIXED` | 116 |
 
 `RARITY` is `-log(1 + min_s count(s))` over the entity-like spans `s` of a prompt, counted
-in an infini-gram index of Dolma v1.7. The paper cuts common from rare at `-8.205`.
+in an infini-gram index of Dolma v1.7. The paper separates common from rare prompts at `-8.205`.
 
-CLAMBER states no licence, so its 1,597 prompts ship without their text. One command
-restores it from the pinned upstream commit and checks every prompt against its hash:
+CLAMBER states no licence, so its 1,597 prompts are distributed without their text. The
+following command restores the text from the pinned upstream commit and verifies each prompt
+against its hash:
 
 ```bash
 python scripts/fetch_clamber.py
 ```
 
-Everything else in the benchmark, labels included, ships complete.
+All other prompts and all labels are included.
 
 ## Setup
 
@@ -75,22 +76,23 @@ conda activate soul
 uv pip install -r requirements.txt
 ```
 
-`mlx` installs on Apple silicon only; the torch backend runs everywhere and is what the
-recorded runs used. Recording needs a GPU, everything after it does not.
+`mlx` is available on Apple silicon only. The torch backend runs on all platforms and was used
+for the recorded runs. Only the recording step requires a GPU.
 
 ## Running the pipeline
 
 **1. Record trajectories.** One directory per model under `results/`, one compressed
-trajectory per prompt, plus a `manifest.json` naming the decoding policy.
+trajectory per prompt, and a `manifest.json` with the decoding parameters.
 
 ```bash
 python -m src.inference record --run-id dgemma --sampler diffusiongemma --gen-length 512
-python -m src.inference status  --run-id dgemma --sampler diffusiongemma   # what it would do
+python -m src.inference status  --run-id dgemma --sampler diffusiongemma   # preview
 ```
 
-Samplers: `diffusiongemma`, `dream`, `nemotron`, `llada21`, and the LMs they are
-matched with, `gemma4`, `qwen25`, `ministral3`. Each reads its own decoding flags; `status`
-prints the plan without loading a model. `--shard I/N` splits a run across jobs.
+Samplers: the diffusion models `diffusiongemma`, `dream`, `nemotron` and `llada21`, and the
+autoregressive baselines `gemma4`, `qwen25` and `ministral3`. Decoding flags are specific to
+each sampler. `status` reports what a run would record without loading a model, and
+`--shard I/N` splits a run across jobs.
 
 **2. Reduce trajectories to signals.**
 
@@ -106,31 +108,30 @@ python -m src.probe   --run results/dgemma --baselines
 python -m src.results --runs results/dgemma results/gemma4 --probe --out results/table.csv
 ```
 
-`src.results` writes one row per (model, task, approach) with the headline metric, a
-bootstrap interval, and the two tests the paper reports.
+`src.results` writes one row per (model, task, approach) with `auc_within_source`, a bootstrap
+interval, and the two tests reported in the paper.
 
 ## Out-of-fold predictions
 
-Recording the trajectories needs a GPU and produces 11 GB per run, so `predictions/` ships
-what the results are computed from instead: for all seven models, the out-of-fold
-probability each classifier assigned to each prompt. Every table can be rebuilt from these
-without running a model.
+Recording requires a GPU and produces 11 GB per run. `predictions/` therefore contains the
+out-of-fold probabilities that each classifier assigned to each prompt, for all seven models.
+All tables can be reproduced from these files without running a model.
 
 ```
 predictions/signals/<model>.npz   the signal classifiers and the length-only baseline
 predictions/probe/<model>.npz     the convolutional probe
 predictions/final/<model>.npz     the final-posterior baseline (diffusion models only)
 predictions/curves/<model>.npz    entropy, nll and held over 21 points of tau, per prompt
-predictions/tables/*.csv          the numbers the paper's tables report
+predictions/tables/*.csv          the values reported in the paper's tables
 ```
 
 A prediction file is keyed `<approach>|<task>|<field>`, with `field` one of `oof` (the
 out-of-fold probabilities, columns in the order of `classes`), `y` (the true label), `id`
 (the prompt id) and `classes`. The probe's keys read `<field>|<task>`. Tasks are
-`all labels` and the four `X vs CONTROL`, and every label is the paper's: `CONTROL`,
-`TASK`, `CONTEXT`, `ALEATORIC`, `UNRESOLVED`.
+`all labels` and the four `X vs CONTROL`, and the labels are those of the paper:
+`CONTROL`, `TASK`, `CONTEXT`, `ALEATORIC`, `UNRESOLVED`.
 
-Rebuilding the five-way F1 of one model is then:
+For example, the five-way F1 of one model is computed as follows:
 
 ```python
 import numpy as np
@@ -141,57 +142,56 @@ oof, y, classes = d["signals|all labels|oof"], d["signals|all labels|y"], list(d
 print(f1_score(y, np.asarray(classes)[oof.argmax(1)], average="macro", labels=classes))
 ```
 
-## How the evaluation works
+## Evaluation
 
-Five tasks: each source against `CONTROL`, and one five-way task over the four sources and
-`CONTROL`. Three classifiers (logistic regression, gradient boosting, random forest) over
-three feature sets (answer length only, the signals, the signals with the normalized-time
-curves), under stratified 5-fold cross-validation.
+There are five tasks: each source against `CONTROL`, and a five-way task over the four sources
+and `CONTROL`. Three classifiers (logistic regression, gradient boosting, random forest) are
+trained on three feature sets (answer length only, signals, signals with normalized-time
+curves) under stratified 5-fold cross-validation.
 
-Answer length and corpus both predict the labels, so the headline metric,
-`auc_within_source`, counts only pairs of prompts from the same corpus and the same
-answer-length bin, pooled by the number of pairs each bin contributes. `auc_within` drops
-the corpus part, `auc` counts all pairs and will flatter anything that detects length. A
-classifier trained on answer length alone is the baseline in every table. Intervals and
-tests come from a paired bootstrap that gives each prompt a Poisson(1) weight, shared
-across the classifiers being compared, with Holm correction over the comparisons.
+Answer length and corpus are both associated with the labels. `auc_within_source` therefore
+counts only pairs of prompts from the same corpus and the same answer-length bin, pooled by the
+number of pairs per bin. `auc_within` controls for answer length only. `auc` counts all pairs
+and is confounded by both. A classifier trained on answer length alone serves as the baseline.
+Intervals and tests are based on a paired bootstrap in which each prompt receives a Poisson(1)
+weight shared by all compared classifiers, with Holm correction over the comparisons.
 
 ## Layout
 
 ```
 src/inference/      samplers, trajectory recording, and the per-prompt signal rows
-  posterior.py        the stored trajectory: planes over (step, position)
-  record.py           the sampler registry and the recording loop
+  posterior.py        storage format: planes over (step, position)
+  record.py           sampler registry and recording loop
   features.py         trajectories -> signals.jsonl
 src/signals/
-  catalog.py          every signal, as a chain of aggregations of the trajectory
-  classify.py         the tasks, the feature sets, the models, the cross-validation
-  stats.py            stratified AUROC, DeLong intervals, the paired bootstrap
-  pipeline.py         signals + benchmark labels as one frame
+  catalog.py          definitions of all signals
+  classify.py         tasks, feature sets, models, cross-validation
+  stats.py            stratified AUROC, DeLong intervals, paired bootstrap
+  pipeline.py         joins signals and benchmark labels
 src/probe/
-  tensors.py          one trajectory -> a 5 x 21 x 32 array
-  cnn.py              the probe: two convolutional blocks, ~6k parameters
-  evaluate.py         the same tasks, folds and metric as the signal classifiers
+  tensors.py          converts a trajectory to a 5 x 21 x 32 array
+  cnn.py              two convolutional blocks, ~6k parameters
+  evaluate.py         same tasks, folds and metrics as the signal classifiers
 src/results/        the paper's main table
 ```
 
 ## Licensing
 
-The code in `src/` and `scripts/` is MIT (see LICENSE). The benchmark is not under one
-licence: our labels, the `RARITY` score and the 6,221 authored prompts are CC BY 4.0, while
-every other prompt keeps the licence of the corpus it came from, named per row in
-`prompt_license` and set out in **[LICENSE-DATA.md](LICENSE-DATA.md)**. Two constraints are
-worth knowing before you redistribute anything:
+The code in `src/` and `scripts/` is released under the MIT licence (see LICENSE). The
+benchmark has no single licence. Our labels, the `RARITY` score and the 6,221 authored prompts
+are released under CC BY 4.0. All other prompts retain the licence of their corpus, which is
+given per row in `prompt_license` and described in [LICENSE-DATA.md](LICENSE-DATA.md). Two
+constraints apply to redistribution:
 
-- **AmbigQA prompts are CC BY-SA 3.0**, which is share-alike and propagates to modified
-  prompts. Its terms also ask that Natural Questions be credited.
-- **CLAMBER's text is not redistributed here** because its authors state no licence.
+- AmbigQA prompts are licensed under CC BY-SA 3.0. The share-alike condition extends to
+  modified prompts, and the terms require crediting Natural Questions.
+- The text of the CLAMBER prompts is not redistributed, because its authors state no licence.
 
 ## Citation
 
-The paper is under review, so there is nothing to cite yet. This section will carry the
-reference once the paper appears; until then, please link to this repository.
+The paper has been accepted at ICLR 2027. The reference will be added here once the arXiv
+version is available. Until then, please link to this repository.
 
 The benchmark builds on AmbigQA, CLAMBER, HaluEval, KUQ, PopQA, SimpleQA and WildChat.
-Please cite the corpora whose prompts you use; [LICENSE-DATA.md](LICENSE-DATA.md) lists
+Please also cite the corpora whose prompts you use; [LICENSE-DATA.md](LICENSE-DATA.md) lists
 them with their terms.

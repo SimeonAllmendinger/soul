@@ -1,17 +1,15 @@
-"""One run in, one labeled signal table out.
+"""Build the labeled signal table of a run.
 
     compute_run    results/<run>/traj/*.npz     -> DataFrame (one row per prompt) + curves
     save / load    results/<run>/signal_table.jsonl and signal_curves.npz, the cache
-    merge_labels   + data/processed/dataset.jsonl, joined by id
-    build          all three: recompute only when the cache is stale
+    merge_labels   + data/soul.jsonl, joined by id
+    build          all three; signals are recomputed only if the cache is stale
 
-What is cached is the signals alone, never the join. Labels move -- a relabel, an
-adjudication, a rarity pass -- and a merged file on disk would silently go stale the
-moment they do; the join itself costs milliseconds. This is the same split
-`src.inference.features` makes by joining labels at signal time.
+Only the signals are cached. Labels are joined at load time, so that label changes take effect
+without recomputing signals.
 
-A cache is stale when it was written under another `CATALOG_VERSION`, or when the set of
-trajectories on disk has changed since.
+A cache is stale if it was written under another `CATALOG_VERSION` or if the number of
+trajectories has changed.
 """
 
 from __future__ import annotations
@@ -33,8 +31,8 @@ DEFAULT_DATASET = REPO_ROOT / "data" / "soul.jsonl"
 TABLE = "signal_table.jsonl"
 CURVES = "signal_curves.npz"
 
-#: Identity columns carried from the tensor; everything else in the table is a signal or
-#: a covariate from `catalog`.
+#: Identity columns copied from the tensor. All other columns are signals or covariates from
+#: `catalog`.
 IDENTITY = ("id", "model_id", "decoding_key", "record_schema", "answer")
 
 
@@ -48,15 +46,15 @@ class SignalSet:
     run_dir: Path
 
     def curve_frame(self, name: str, by: str) -> pd.DataFrame:
-        """Long form of one curve, for plotting: columns `by`, `tau`, `value`."""
+        """One curve in long format for plotting: columns `by`, `tau`, `value`."""
         c = self.curves[name]
         long = pd.DataFrame(c, columns=self.tau).assign(**{by: self.table[by].to_numpy()})
         return long.melt(id_vars=by, var_name="tau", value_name="value").dropna()
 
 
 def archived(run_dir) -> bool:
-    """True when a run's trajectories have been moved off disk (to a tar in archival storage, say)
-    and only its cached signal table is left. `build` then serves the cache as it stands."""
+    """True if a run's trajectories are no longer on disk and only the cached signal table
+    remains. `build` then uses the cache without checking the number of trajectories."""
     traj = Path(run_dir) / "traj"
     return not traj.is_dir() or next(traj.glob("*.npz"), None) is None
 
@@ -69,10 +67,10 @@ def _paths(run_dir: Path) -> list[Path]:
 
 
 def compute_run(run_dir, *, limit: int | None = None, progress: bool = True):
-    """(table, curves) for every trajectory in `run_dir`. One tensor resident at a time.
+    """(table, curves) for every trajectory in `run_dir`, loading one tensor at a time.
 
-    The manifest travels with every tensor: a masked sampler's normalized time is its block
-    schedule, which is stated once per run rather than per trajectory (`catalog.windows`).
+    The manifest is passed along because the normalized time of masked samplers depends on the
+    block schedule, which is stored once per run (`catalog.windows`).
     """
     run_dir = Path(run_dir)
     paths = _paths(run_dir)[:limit]
@@ -111,9 +109,8 @@ def _cached(run_dir: Path):
     with np.load(run_dir / CURVES, allow_pickle=False) as d:
         if int(d["catalog_version"]) != catalog.CATALOG_VERSION:
             return None
-        # An archived run has no traj/ left to recount, and the table is then the only copy
-        # of its signals: trust it rather than fail, since nothing on disk can contradict it.
-        # A traj/ that is present still has to match, which is what catches a grown run.
+        # For an archived run the trajectories cannot be counted, so the cache is accepted.
+        # Otherwise the count must match, which detects a run that has grown.
         if archived(run_dir):
             pass
         elif int(d["n_traj"]) != len(_paths(run_dir)):
@@ -127,11 +124,11 @@ def _cached(run_dir: Path):
 
 
 def merge_labels(table: pd.DataFrame, dataset=DEFAULT_DATASET) -> pd.DataFrame:
-    """Left-join `soul.jsonl` onto the signal table by id, keeping row order.
+    """Left-join `soul.jsonl` onto the signal table by id, preserving row order.
 
-    Every trajectory keeps its row; `labeled` says whether a label row was found. A label
-    column that collides with a signal-table column is an error, not a suffix: it would
-    mean a model-side quantity leaked into the labels (the paper, Section 3: no model-side quantity is a label).
+    `labeled` indicates whether a label row was found. Name collisions between label and signal
+    columns raise an error, because labels must not contain model-side quantities (see the
+    paper, Section 3).
     """
     labels = pd.read_json(dataset, orient="records", lines=True, dtype=False)
     if labels["id"].duplicated().any():
@@ -146,7 +143,7 @@ def merge_labels(table: pd.DataFrame, dataset=DEFAULT_DATASET) -> pd.DataFrame:
 
 def build(run_dir, dataset=DEFAULT_DATASET, *, force: bool = False,
           progress: bool = True) -> SignalSet:
-    """The whole pipeline: cached signals if current, else recompute and cache; then join."""
+    """Load the cached signals, or recompute and cache them if stale, and join the labels."""
     run_dir = Path(run_dir)
     got = None if force else _cached(run_dir)
     if got is None:

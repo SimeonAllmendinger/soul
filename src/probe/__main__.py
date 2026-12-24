@@ -19,7 +19,7 @@ import pandas as pd
 from src.probe import data as probe_data, evaluate
 from src.signals import classify, pipeline
 
-DROP = ("oof", "y", "index", "strata")          # arrays: useful in memory, not in jsonl
+DROP = ("oof", "y", "index", "strata")          # arrays, not written to jsonl
 
 
 def main(argv=None):

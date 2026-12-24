@@ -1,6 +1,6 @@
-"""Ministral-3-14B-Instruct: Nemotron-Diffusion-14B's autoregressive twin, through the generic
-AR adapter. The BF16 release, not the default repo, which ships FP8 weights: every other model
-here records in bf16, and a precision change would move the logits the signals read."""
+"""Ministral-3-14B-Instruct: the autoregressive baseline for Nemotron-Diffusion-14B, using the
+generic AR adapter. The BF16 release is used because the default repository contains FP8
+weights, whereas all other models are recorded in bf16."""
 
 from src.inference.ar.sampler import Meta, SamplingParams, diffusion_steps
 from src.inference.ar.sampler import load as _load
